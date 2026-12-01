@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Modules\Inventory\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -28,16 +29,36 @@ class Product extends Model
         'valuation_method',
         'cost_price',
         'is_active',
+        'can_be_sold',
+        'can_be_purchased',
     ];
 
     protected $casts = [
         'category_id' => 'integer',
         'cost_price' => 'decimal:4',
         'is_active' => 'boolean',
+        'can_be_sold' => 'boolean',
+        'can_be_purchased' => 'boolean',
         'created_at' => 'datetime',
         'updated_at' => 'datetime',
         'deleted_at' => 'datetime',
     ];
+
+    /**
+     * نطاق الأصناف المتاحة للبيع المباشر
+     */
+    public function scopeSellable(Builder $query): Builder
+    {
+        return $query->where('can_be_sold', true);
+    }
+
+    /**
+     * نطاق الأصناف المتاحة للشراء من الموردين
+     */
+    public function scopePurchasable(Builder $query): Builder
+    {
+        return $query->where('can_be_purchased', true);
+    }
 
     /**
      * العلاقة مع التصنيف

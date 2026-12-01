@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Modules\Sales\Http\Controllers\PosShiftController;
+use App\Modules\Sales\Http\Controllers\PosTerminalController;
 use App\Modules\Sales\Http\Controllers\SalesDashboardController;
 use App\Modules\Sales\Http\Controllers\SalesInvoiceController;
 use App\Modules\Sales\Http\Controllers\SalesInvoicePaymentController;
@@ -24,7 +25,24 @@ Route::middleware('auth:sanctum')
         Route::get('dashboard', [SalesDashboardController::class, 'index']);
 
         // ===========================================
-        // 1. ورديات وجلسات نقاط البيع والكاشير (POS Shifts)
+        // 1. نقاط البيع وأجهزة الكاشير (POS Terminals)
+        // ===========================================
+
+        // نقاط البيع النشطة والمصرّح بها للمستخدم الحالي عند فتح الوردية
+        Route::get('terminals/available', [PosTerminalController::class, 'available']);
+
+        // كتالوج نقطة البيع (التصنيفات المسموحة والأصناف القابلة للبيع مع الرصيد والسعر المحسوب)
+        Route::get('terminals/{posTerminal}/catalog', [PosTerminalController::class, 'catalog']);
+
+        // البحث الفوري المعزول بالباركود أو السيريال أو الاسم وفق إعدادات نقطة البيع المقفولة من السيرفر
+        Route::get('terminals/{posTerminal}/search', [PosTerminalController::class, 'search']);
+
+        // إدارة نقاط البيع وأجهزة الكاشير
+        Route::apiResource('terminals', PosTerminalController::class)
+            ->parameters(['terminals' => 'posTerminal']);
+
+        // ===========================================
+        // 2. ورديات وجلسات نقاط البيع والكاشير (POS Shifts)
         // ===========================================
 
         // الاستعلام عن الوردية المفتوحة حالياً للمستخدم المسجل
@@ -41,7 +59,7 @@ Route::middleware('auth:sanctum')
             ->parameters(['shifts' => 'posShift']);
 
         // ===========================================
-        // 2. فواتير المبيعات (Sales Invoices)
+        // 3. فواتير المبيعات (Sales Invoices)
         // ===========================================
 
         // نقطة بيع الكاشير السريعة: حفظ وتأكيد وترحيل فوري في خطوة واحدة
@@ -61,7 +79,7 @@ Route::middleware('auth:sanctum')
             ->parameters(['invoices' => 'salesInvoice']);
 
         // ===========================================
-        // 3. مدفوعات وتحصيلات الفواتير (Sales Invoice Payments)
+        // 4. مدفوعات وتحصيلات الفواتير (Sales Invoice Payments)
         // ===========================================
 
         // إدارة سندات تحصيل وقبض مبيعات الفواتير
@@ -69,7 +87,7 @@ Route::middleware('auth:sanctum')
             ->parameters(['payments' => 'payment']);
 
         // ===========================================
-        // 4. مرتجعات المبيعات والإشعارات الدائنة (Sales Returns)
+        // 5. مرتجعات المبيعات والإشعارات الدائنة (Sales Returns)
         // ===========================================
 
         // تأكيد واعتماد مرتجع المبيعات
@@ -86,7 +104,7 @@ Route::middleware('auth:sanctum')
             ->parameters(['returns' => 'salesReturn']);
 
         // ===========================================
-        // 5. سندات استرداد مبالغ المرتجعات (Sales Return Payments)
+        // 6. سندات استرداد مبالغ المرتجعات (Sales Return Payments)
         // ===========================================
 
         // إدارة سندات صرف ورد الأموال للمرتجعات

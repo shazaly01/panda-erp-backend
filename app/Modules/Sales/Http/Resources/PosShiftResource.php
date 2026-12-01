@@ -18,6 +18,11 @@ class PosShiftResource extends JsonResource
                 'id' => $this->user_id,
                 'name' => $this->user?->name,
             ],
+            'pos_terminal_id' => $this->pos_terminal_id,
+            'terminal' => $this->whenLoaded(
+                'terminal',
+                fn () => $this->terminal ? new PosTerminalResource($this->terminal) : null
+            ),
             'branch_id' => $this->branch_id,
             'warehouse' => [
                 'id' => $this->warehouse_id,

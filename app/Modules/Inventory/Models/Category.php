@@ -73,14 +73,70 @@ class Category extends Model
     }
 
     /**
+     * جلب معرّفات التصنيفات المحددة مضافاً إليها جميع تصنيفاتها الفرعية باستعلام واحد
+     *
+     * @param  array<int, int|string>  $categoryIds
+     * @return array<int, int>
+     */
+    public static function getDescendantIds(array $categoryIds): array
+    {
+        $seedIds = array_values(array_unique(array_filter(
+            array_map('intval', $categoryIds),
+            static fn (int $id): bool => $id > 0
+        )));
+
+        if ($seedIds === []) {
+            return [];
+        }
+
+        $rows = static::query()
+            ->select(['id', 'parent_id'])
+            ->get();
+
+        $childrenMap = [];
+        foreach ($rows as $row) {
+            if ($row->parent_id !== null) {
+                $childrenMap[(int) $row->parent_id][] = (int) $row->id;
+            }
+        }
+
+        $visited = [];
+        $queue = $seedIds;
+
+        while ($queue !== []) {
+            $currentId = array_shift($queue);
+
+            if (isset($visited[$currentId])) {
+                continue;
+            }
+
+            $visited[$currentId] = true;
+
+            foreach ($childrenMap[$currentId] ?? [] as $childId) {
+                if (! isset($visited[$childId])) {
+                    $queue[] = $childId;
+                }
+            }
+        }
+
+        return array_map('intval', array_keys($visited));
+    }
+
+    /**
      * الحصول على المسار الهرمي الكامل للتصنيف (مثال: رئيسي > فرعي > طرفي)
+     * مع حماية ضد أي حلقة مفرغة محتملة في قاعدة البيانات
      */
     public function getFullPathAttribute(): string
     {
         $segments = [$this->name];
+        $visited = $this->id !== null ? [(int) $this->id => true] : [];
         $current = $this;
 
         while ($current->parent_id !== null) {
+            if (isset($visited[(int) $current->parent_id])) {
+                break;
+            }
+
             if ($current->relationLoaded('parent') && $current->parent !== null) {
                 $current = $current->parent;
             } else {
@@ -91,6 +147,7 @@ class Category extends Model
                 break;
             }
 
+            $visited[(int) $current->id] = true;
             array_unshift($segments, $current->name);
         }
 

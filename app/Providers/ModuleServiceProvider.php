@@ -36,7 +36,10 @@ class ModuleServiceProvider extends ServiceProvider
         // 5. تسجيل سياسات إدارة المخزون (Inventory)
         $this->registerInventoryPolicies();
 
-        // 6. تسجيل أوامر الكونسول (Console Commands)
+        // 6. تسجيل سياسات المبيعات ونقاط البيع (Sales)
+        $this->registerSalesPolicies();
+
+        // 7. تسجيل أوامر الكونسول (Console Commands)
         if ($this->app->runningInConsole()) {
             $this->commands([
                 RecordAutoAttendanceCommand::class,
@@ -131,6 +134,17 @@ class ModuleServiceProvider extends ServiceProvider
         Gate::policy(\App\Modules\Inventory\Models\Bom::class, \App\Modules\Inventory\Policies\BomPolicy::class);
         Gate::policy(\App\Modules\Inventory\Models\ProductionOrder::class, \App\Modules\Inventory\Policies\ProductionOrderPolicy::class);
         Gate::policy(\App\Modules\Inventory\Policies\InventoryReportPolicy::class, \App\Modules\Inventory\Policies\InventoryReportPolicy::class);
+    }
+
+    /**
+     * تسجيل سياسات موديول المبيعات ونقاط البيع
+     */
+    protected function registerSalesPolicies(): void
+    {
+        Gate::policy(\App\Modules\Sales\Models\PosTerminal::class, \App\Modules\Sales\Policies\PosTerminalPolicy::class);
+        Gate::policy(\App\Modules\Sales\Models\PosShift::class, \App\Modules\Sales\Policies\PosShiftPolicy::class);
+        Gate::policy(\App\Modules\Sales\Models\SalesInvoice::class, \App\Modules\Sales\Policies\SalesInvoicePolicy::class);
+        Gate::policy(\App\Modules\Sales\Models\SalesInvoicePayment::class, \App\Modules\Sales\Policies\SalesInvoicePaymentPolicy::class);
     }
 
     /**

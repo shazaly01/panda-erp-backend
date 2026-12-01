@@ -25,6 +25,15 @@ class SalesPermissionsSeeder extends Seeder
                     'view' => 'رؤية الإحصائيات ولوحة التحكم',
                 ],
             ],
+            'terminals' => [
+                'title' => 'نقاط البيع وأجهزة الكاشير',
+                'actions' => [
+                    'view' => 'عرض نقاط البيع وأجهزة الكاشير',
+                    'create' => 'إضافة نقطة بيع جديدة',
+                    'update' => 'تعديل إعدادات نقطة البيع',
+                    'delete' => 'حذف نقطة البيع',
+                ],
+            ],
             'shifts' => [
                 'title' => 'ورديات وجلسات الكاشير',
                 'actions' => [

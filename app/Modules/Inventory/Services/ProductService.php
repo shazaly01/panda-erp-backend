@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Modules\Inventory\Services;
 
 use App\Modules\Inventory\Enums\StockSerialStatus;
+use App\Modules\Inventory\Models\Bom;
+use App\Modules\Inventory\Models\Category;
 use App\Modules\Inventory\Models\Product;
 use App\Modules\Inventory\Models\ProductBarcode;
 use App\Modules\Inventory\Models\ProductPrice;
@@ -18,23 +20,31 @@ use Illuminate\Support\Facades\DB;
 class ProductService
 {
     /**
-     * إنشاء صنف جديد مع الوحدات والأسعار والباركودات وقواعد إعادة الطلب
+     * إنشاء صنف جديد مع الوحدات والأسعار والباركودات وقواعد إعادة الطلب ومكونات التجميع الافتراضية
      */
     public function createProduct(array $data): Product
     {
         return DB::transaction(function () use ($data): Product {
+            $type = $data['type'];
+
             $product = Product::create([
                 'category_id' => $data['category_id'] ?? null,
                 'name' => $data['name'],
                 'aliases' => $data['aliases'] ?? null,
                 'sku' => $data['sku'] ?? null,
                 'description' => $data['description'] ?? null,
-                'type' => $data['type'],
+                'type' => $type,
                 'inventory_policy' => $data['inventory_policy'],
                 'tracking_type' => $data['tracking_type'],
                 'valuation_method' => $data['valuation_method'],
                 'cost_price' => $data['cost_price'] ?? 0.0000,
                 'is_active' => $data['is_active'] ?? true,
+                'can_be_sold' => array_key_exists('can_be_sold', $data)
+                    ? (bool) $data['can_be_sold']
+                    : ($type !== 'raw_material'),
+                'can_be_purchased' => array_key_exists('can_be_purchased', $data)
+                    ? (bool) $data['can_be_purchased']
+                    : ($type !== 'composite'),
             ]);
 
             if (! empty($data['units'])) {
@@ -45,24 +55,30 @@ class ProductService
                 $this->saveReorderRules($product, $data['reorder_rules']);
             }
 
+            if ($type === 'composite' && ! empty($data['bom_items'])) {
+                $this->syncDefaultBom($product, $data['bom_items']);
+            }
+
             return $product->load([
                 'category',
                 'units.unit',
                 'units.prices.priceList',
                 'units.barcodes',
                 'reorderRules.warehouse',
+                'boms.items.rawMaterial.units.unit',
+                'boms.items.productUnit.unit',
             ]);
         });
     }
 
     /**
-     * تحديث صنف قائم مع مزامنة ذكية للوحدات والأسعار لتفادي كسر القيود الأجنبية
+     * تحديث صنف قائم مع مزامنة ذكية للوحدات والأسعار ومكونات التجميع لتفادي كسر القيود الأجنبية
      */
     public function updateProduct(Product $product, array $data): Product
     {
         return DB::transaction(function () use ($product, $data): Product {
-            // 1. تحديث بيانات الصنف الأساسية
-            $product->update(array_filter([
+            // 1. تحديث بيانات الصنف الأساسية مع السماح بتفريغ الحقول الاختيارية إلى null
+            $product->update([
                 'category_id' => array_key_exists('category_id', $data) ? $data['category_id'] : $product->category_id,
                 'name' => $data['name'] ?? $product->name,
                 'aliases' => array_key_exists('aliases', $data) ? $data['aliases'] : $product->aliases,
@@ -72,9 +88,19 @@ class ProductService
                 'inventory_policy' => $data['inventory_policy'] ?? $product->inventory_policy,
                 'tracking_type' => $data['tracking_type'] ?? $product->tracking_type,
                 'valuation_method' => $data['valuation_method'] ?? $product->valuation_method,
-                'cost_price' => array_key_exists('cost_price', $data) ? $data['cost_price'] : $product->cost_price,
-                'is_active' => array_key_exists('is_active', $data) ? $data['is_active'] : $product->is_active,
-            ], fn ($value) => $value !== null));
+                'cost_price' => array_key_exists('cost_price', $data)
+                    ? ($data['cost_price'] ?? 0.0000)
+                    : $product->cost_price,
+                'is_active' => array_key_exists('is_active', $data) && $data['is_active'] !== null
+                    ? (bool) $data['is_active']
+                    : $product->is_active,
+                'can_be_sold' => array_key_exists('can_be_sold', $data) && $data['can_be_sold'] !== null
+                    ? (bool) $data['can_be_sold']
+                    : $product->can_be_sold,
+                'can_be_purchased' => array_key_exists('can_be_purchased', $data) && $data['can_be_purchased'] !== null
+                    ? (bool) $data['can_be_purchased']
+                    : $product->can_be_purchased,
+            ]);
 
             // 2. مزامنة الوحدات القائمة وتحديثها في مكانها دون حذف عشوائي
             if (isset($data['units'])) {
@@ -87,12 +113,24 @@ class ProductService
                 $this->saveReorderRules($product, $data['reorder_rules']);
             }
 
+            // 4. مزامنة قائمة المكونات الافتراضية (BOM) إذا كان الصنف تجميعياً
+            $effectiveType = $data['type'] ?? $product->type;
+            if ($effectiveType === 'composite') {
+                if (isset($data['bom_items'])) {
+                    $this->syncDefaultBom($product, $data['bom_items']);
+                }
+            } else {
+                $product->boms()->where('is_default', true)->update(['is_active' => false]);
+            }
+
             return $product->fresh([
                 'category',
                 'units.unit',
                 'units.prices.priceList',
                 'units.barcodes',
                 'reorderRules.warehouse',
+                'boms.items.rawMaterial.units.unit',
+                'boms.items.productUnit.unit',
             ]);
         });
     }
@@ -109,6 +147,51 @@ class ProductService
     }
 
     /**
+     * إنشاء أو تحديث قائمة المكونات الافتراضية (is_default = true) للصنف التجميعي
+     */
+    protected function syncDefaultBom(Product $product, array $bomItemsData): void
+    {
+        $baseProductUnit = $product->units()->where('is_base_unit', true)->first()
+            ?? $product->units()->first();
+
+        /** @var Bom|null $defaultBom */
+        $defaultBom = $product->boms()->where('is_default', true)->first()
+            ?? $product->boms()->first();
+
+        if ($defaultBom) {
+            $defaultBom->update([
+                'product_unit_id' => $baseProductUnit?->id,
+                'name' => 'قائمة مكونات: ' . $product->name,
+                'is_default' => true,
+                'is_active' => true,
+            ]);
+        } else {
+            $defaultBom = $product->boms()->create([
+                'product_unit_id' => $baseProductUnit?->id,
+                'code' => 'BOM-PRD-' . $product->id,
+                'name' => 'قائمة مكونات: ' . $product->name,
+                'quantity' => 1.0000,
+                'is_default' => true,
+                'is_active' => true,
+            ]);
+        }
+
+        $defaultBom->items()->withTrashed()->forceDelete();
+
+        $uniqueItems = collect($bomItemsData)->unique('raw_material_id')->values();
+
+        foreach ($uniqueItems as $itemData) {
+            $defaultBom->items()->create([
+                'raw_material_id' => (int) $itemData['raw_material_id'],
+                'product_unit_id' => (int) $itemData['product_unit_id'],
+                'quantity' => $itemData['quantity'],
+                'waste_percentage' => $itemData['waste_percentage'] ?? 0.00,
+                'notes' => $itemData['notes'] ?? null,
+            ]);
+        }
+    }
+
+    /**
      * مزامنة الوحدات وتحديثها بدقة (تعديل القائم وإنشاء الجديد وحذف المستبعد غير المرتبط)
      */
     protected function syncProductUnits(Product $product, array $unitsData): void
@@ -122,8 +205,8 @@ class ProductService
         // حذف الوحدات التي استبعدها المستخدم من النموذج بشرط عدم ارتباطها بحركات
         foreach ($existingProductUnits as $unitId => $existingUnit) {
             if (! in_array((int) $unitId, $submittedUnitIds, true)) {
-                $existingUnit->barcodes()->delete();
-                $existingUnit->prices()->delete();
+                $existingUnit->barcodes()->withTrashed()->forceDelete();
+                $existingUnit->prices()->withTrashed()->forceDelete();
                 $existingUnit->delete();
             }
         }
@@ -154,24 +237,94 @@ class ProductService
                 ]);
             }
 
-            // مزامنة الأسعار التابعة للوحدة
+            // مزامنة الأسعار التابعة للوحدة في مكانها لتجنب تعارض الفهرس الفريد مع السجلات المحذوفة منطقياً
             if (isset($unitData['prices'])) {
-                $productUnit->prices()->delete();
-                foreach ($unitData['prices'] as $priceData) {
-                    $productUnit->prices()->create([
-                        'product_id' => $product->id,
-                        'price_list_id' => $priceData['price_list_id'],
-                        'price' => $priceData['price'],
-                        'min_quantity' => $priceData['min_quantity'] ?? 1.0000,
-                    ]);
+                $uniquePrices = collect($unitData['prices'])
+                    ->filter(fn ($p) => ! empty($p['price_list_id']))
+                    ->unique('price_list_id')
+                    ->values();
+
+                $submittedPriceListIds = $uniquePrices
+                    ->pluck('price_list_id')
+                    ->map(fn ($id) => (int) $id)
+                    ->all();
+
+                $deletePricesQuery = $productUnit->prices()->withTrashed();
+                if ($submittedPriceListIds !== []) {
+                    $deletePricesQuery->whereNotIn('price_list_id', $submittedPriceListIds);
+                }
+                $deletePricesQuery->forceDelete();
+
+                foreach ($uniquePrices as $priceData) {
+                    $priceListId = (int) $priceData['price_list_id'];
+
+                    /** @var ProductPrice|null $existingPrice */
+                    $existingPrice = ProductPrice::withTrashed()
+                        ->where('product_id', $product->id)
+                        ->where('product_unit_id', $productUnit->id)
+                        ->where('price_list_id', $priceListId)
+                        ->first();
+
+                    if ($existingPrice) {
+                        if ($existingPrice->trashed()) {
+                            $existingPrice->restore();
+                        }
+                        $existingPrice->update([
+                            'price' => $priceData['price'],
+                            'profit_margin' => array_key_exists('profit_margin', $priceData)
+                                ? $priceData['profit_margin']
+                                : $existingPrice->profit_margin,
+                            'min_quantity' => $priceData['min_quantity'] ?? 1.0000,
+                        ]);
+                    } else {
+                        $productUnit->prices()->create([
+                            'product_id' => $product->id,
+                            'price_list_id' => $priceListId,
+                            'price' => $priceData['price'],
+                            'profit_margin' => $priceData['profit_margin'] ?? null,
+                            'min_quantity' => $priceData['min_quantity'] ?? 1.0000,
+                        ]);
+                    }
                 }
             }
 
-            // مزامنة الباركودات التابعة للوحدة
+            // مزامنة الباركودات التابعة للوحدة في مكانها مع تنظيف أي سجل محذوف منطقياً يحجز نفس الباركود
             if (isset($unitData['barcodes'])) {
-                $productUnit->barcodes()->delete();
-                foreach ($unitData['barcodes'] as $barcode) {
-                    if (! empty($barcode)) {
+                $cleanBarcodes = collect($unitData['barcodes'])
+                    ->filter(fn ($b) => is_string($b) && trim($b) !== '')
+                    ->map(fn ($b) => trim($b))
+                    ->unique()
+                    ->values()
+                    ->all();
+
+                $deleteBarcodesQuery = $productUnit->barcodes()->withTrashed();
+                if ($cleanBarcodes !== []) {
+                    $deleteBarcodesQuery->whereNotIn('barcode', $cleanBarcodes);
+                }
+                $deleteBarcodesQuery->forceDelete();
+
+                foreach ($cleanBarcodes as $barcode) {
+                    /** @var ProductBarcode|null $existingBarcode */
+                    $existingBarcode = ProductBarcode::withTrashed()
+                        ->where('barcode', $barcode)
+                        ->first();
+
+                    if ($existingBarcode) {
+                        if ((int) $existingBarcode->product_unit_id === (int) $productUnit->id) {
+                            if ($existingBarcode->trashed()) {
+                                $existingBarcode->restore();
+                            }
+                            if ((int) $existingBarcode->product_id !== (int) $product->id) {
+                                $existingBarcode->update(['product_id' => $product->id]);
+                            }
+                        } elseif ($existingBarcode->trashed()) {
+                            $existingBarcode->forceDelete();
+                            $productUnit->barcodes()->create([
+                                'product_id' => $product->id,
+                                'barcode' => $barcode,
+                            ]);
+                        }
+                    } else {
                         $productUnit->barcodes()->create([
                             'product_id' => $product->id,
                             'barcode' => $barcode,
@@ -183,13 +336,137 @@ class ProductService
     }
 
     /**
+     * جلب كتالوج نقطة البيع (التصنيفات المسموحة + الأصناف القابلة للبيع مع الرصيد والأسعار المحسوبة)
+     * يخدم وضع المنيو واللمس للمطعم والأصناف السريعة للسوبرماركت دون الحاجة لنص بحث إجباري
+     *
+     * @param  array<int, int|string>|null  $allowedCategoryIds
+     * @return array{categories: Collection, products: Collection}
+     */
+    public function getPosCatalog(
+        ?int $warehouseId = null,
+        ?int $priceListId = null,
+        ?array $allowedCategoryIds = null,
+        ?int $categoryId = null,
+        ?string $search = null,
+        int $limit = 100
+    ): array {
+        $safeLimit = max(1, min($limit, 200));
+
+        // 1. تحديد نطاق التصنيفات المسموح لنقطة البيع (شاملاً التصنيفات الفرعية شجرياً)
+        $scopeCategoryIds = null;
+        if ($allowedCategoryIds !== null && $allowedCategoryIds !== []) {
+            $scopeCategoryIds = Category::getDescendantIds($allowedCategoryIds);
+        }
+
+        // 2. جلب التصنيفات النشطة ضمن نطاق النقطة لعرضها كتبويبات في الكاشير
+        $categories = Category::query()
+            ->where('is_active', true)
+            ->when($scopeCategoryIds !== null, fn ($q) => $q->whereIn('id', $scopeCategoryIds))
+            ->with(['parentRecursive'])
+            ->withCount([
+                'products as sellable_products_count' => fn ($q) => $q
+                    ->where('is_active', true)
+                    ->where('can_be_sold', true),
+            ])
+            ->orderBy('parent_id')
+            ->orderBy('name')
+            ->get();
+
+        // 3. تحديد تصنيفات الفلترة الفعلية للأصناف (مع حظر أي تصنيف خارج نطاق النقطة)
+        $productCategoryIds = $scopeCategoryIds;
+        if ($categoryId !== null && $categoryId > 0) {
+            $selectedCategoryIds = Category::getDescendantIds([$categoryId]);
+
+            if ($scopeCategoryIds !== null) {
+                $productCategoryIds = array_values(array_intersect($selectedCategoryIds, $scopeCategoryIds));
+            } else {
+                $productCategoryIds = $selectedCategoryIds;
+            }
+        }
+
+        if ($productCategoryIds !== null && $productCategoryIds === []) {
+            return [
+                'categories' => $categories,
+                'products' => new Collection(),
+            ];
+        }
+
+        $cleanSearch = trim((string) $search);
+
+        // 4. جلب الأصناف القابلة للبيع فقط ضمن النطاق المسموح
+        $products = Product::query()
+            ->select([
+                'id',
+                'category_id',
+                'name',
+                'sku',
+                'aliases',
+                'type',
+                'inventory_policy',
+                'tracking_type',
+                'cost_price',
+                'is_active',
+                'can_be_sold',
+                'can_be_purchased',
+            ])
+            ->where('is_active', true)
+            ->where('can_be_sold', true)
+            ->when($productCategoryIds !== null, fn ($q) => $q->whereIn('category_id', $productCategoryIds))
+            ->when($cleanSearch !== '', function ($q) use ($cleanSearch): void {
+                $q->where(function ($subQuery) use ($cleanSearch): void {
+                    $subQuery->where('name', 'like', "%{$cleanSearch}%")
+                        ->orWhere('sku', 'like', "%{$cleanSearch}%")
+                        ->orWhere('aliases', 'like', "%{$cleanSearch}%")
+                        ->orWhereHas('units.barcodes', function ($barcodeQuery) use ($cleanSearch): void {
+                            $barcodeQuery->where('barcode', $cleanSearch);
+                        });
+                });
+            })
+            ->with([
+                'category',
+                'units.unit',
+                'units.barcodes',
+            ])
+            ->orderBy('name')
+            ->limit($safeLimit)
+            ->get();
+
+        foreach ($products as $product) {
+            $matchedUnit = $product->units->firstWhere('is_sale_unit', true)
+                ?? $product->units->firstWhere('is_base_unit', true)
+                ?? $product->units->first();
+
+            $product->matched_unit = $matchedUnit;
+            $product->matched_barcode = $matchedUnit?->barcodes?->first()?->barcode;
+            $product->matched_serial = null;
+            $product->is_serial_barcode = false;
+            $product->is_weight_barcode = false;
+            $product->scanned_quantity = 1.0000;
+        }
+
+        // 5. إلحاق الرصيد المتاح والأسعار المحسوبة لجميع الوحدات وفق مستودع وقائمة أسعار نقطة البيع
+        $this->enrichProductsWithStockAndPrice($products, $warehouseId, $priceListId);
+
+        return [
+            'categories' => $categories,
+            'products' => $products,
+        ];
+    }
+
+    /**
      * بحث سريع وفوري يدعم باركود السيريال، باركود الصنف، والبحث النصي المباشر
+     * مع دعم العزل الشجري للتصنيفات وصلاحيات البيع والشراء
+     *
+     * @param  array<int, int|string>|null  $categoryIds
      */
     public function fastSearch(
         string $search,
         ?int $warehouseId = null,
         ?int $priceListId = null,
-        int $limit = 10
+        int $limit = 10,
+        ?array $categoryIds = null,
+        ?bool $canBeSold = true,
+        ?bool $canBePurchased = null
     ): Collection {
         $cleanSearch = trim($search);
 
@@ -197,17 +474,26 @@ class ProductService
             return new Collection();
         }
 
+        // توسيع معرّفات التصنيفات تلقائياً لتشمل كافة الفروع الشجرية التابعة لها
+        $allowedCategoryIds = null;
+        if ($categoryIds !== null && $categoryIds !== []) {
+            $allowedCategoryIds = Category::getDescendantIds($categoryIds);
+        }
+
         // المسار الأول: البحث المباشر برقم السيريال الصريح لأسطوانات الغاز
         $serialMatch = StockSerial::query()
             ->where('serial_number', $cleanSearch)
             ->with([
+                'product.category',
                 'product.units.unit',
+                'product.units.barcodes',
                 'warehouse',
                 'location',
             ])
             ->first();
 
-        if ($serialMatch && $serialMatch->product && $serialMatch->product->is_active) {
+        if ($serialMatch && $serialMatch->product
+            && $this->matchesFastSearchFilters($serialMatch->product, $allowedCategoryIds, $canBeSold, $canBePurchased)) {
             $product = $serialMatch->product;
             $matchedUnit = $product->units->firstWhere('is_base_unit', true)
                 ?? $product->units->firstWhere('is_sale_unit', true)
@@ -236,12 +522,15 @@ class ProductService
         $barcodeMatch = ProductBarcode::query()
             ->where('barcode', $cleanSearch)
             ->with([
+                'product.category',
                 'product.units.unit',
+                'product.units.barcodes',
                 'productUnit.unit',
             ])
             ->first();
 
-        if ($barcodeMatch && $barcodeMatch->product && $barcodeMatch->product->is_active) {
+        if ($barcodeMatch && $barcodeMatch->product
+            && $this->matchesFastSearchFilters($barcodeMatch->product, $allowedCategoryIds, $canBeSold, $canBePurchased)) {
             $product = $barcodeMatch->product;
             $matchedUnit = $barcodeMatch->productUnit
                 ?? $product->units->firstWhere('is_sale_unit', true)
@@ -272,18 +561,29 @@ class ProductService
                 'name',
                 'sku',
                 'aliases',
+                'type',
+                'inventory_policy',
                 'tracking_type',
                 'cost_price',
                 'is_active',
+                'can_be_sold',
+                'can_be_purchased',
             ])
             ->where('is_active', true)
+            ->when($canBeSold !== null, fn ($q) => $q->where('can_be_sold', $canBeSold))
+            ->when($canBePurchased !== null, fn ($q) => $q->where('can_be_purchased', $canBePurchased))
+            ->when($allowedCategoryIds !== null, fn ($q) => $q->whereIn('category_id', $allowedCategoryIds))
             ->where(function ($q) use ($cleanSearch): void {
                 $q->where('name', 'like', "{$cleanSearch}%")
                     ->orWhere('sku', 'like', "{$cleanSearch}%")
                     ->orWhere('aliases', 'like', "%{$cleanSearch}%")
                     ->orWhere('name', 'like', "%{$cleanSearch}%");
             })
-            ->with(['units.unit'])
+            ->with([
+                'category',
+                'units.unit',
+                'units.barcodes',
+            ])
             ->orderByRaw(
                 'CASE WHEN name LIKE ? THEN 1 WHEN sku LIKE ? THEN 2 ELSE 3 END',
                 ["{$cleanSearch}%", "{$cleanSearch}%"]
@@ -307,6 +607,38 @@ class ProductService
         $this->enrichProductsWithStockAndPrice($products, $warehouseId, $priceListId);
 
         return $products;
+    }
+
+    /**
+     * التحقق من مطابقة الصنف لشروط التفعيل وصلاحيات البيع/الشراء ونطاق التصنيفات المسموحة
+     *
+     * @param  array<int, int>|null  $allowedCategoryIds
+     */
+    protected function matchesFastSearchFilters(
+        Product $product,
+        ?array $allowedCategoryIds,
+        ?bool $canBeSold,
+        ?bool $canBePurchased
+    ): bool {
+        if (! $product->is_active) {
+            return false;
+        }
+
+        if ($canBeSold !== null && (bool) $product->can_be_sold !== $canBeSold) {
+            return false;
+        }
+
+        if ($canBePurchased !== null && (bool) $product->can_be_purchased !== $canBePurchased) {
+            return false;
+        }
+
+        if ($allowedCategoryIds !== null) {
+            if ($product->category_id === null || ! in_array((int) $product->category_id, $allowedCategoryIds, true)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
@@ -425,7 +757,7 @@ class ProductService
     }
 
     /**
-     * تزويد الأصناف بالكميات المنفصلة وسعر البيع، مع إبقاء السلوك السابق للأسعار.
+     * تزويد الأصناف بالكميات المنفصلة وسعر البيع المحسوب للصنف ولكل وحدة من وحداته.
      */
     protected function enrichProductsWithStockAndPrice(
         Collection $products,
@@ -438,21 +770,54 @@ class ProductService
 
         $this->enrichInventoryQuantities($products, $warehouseId);
         $productIds = $products->pluck('id')->all();
-        $allPrices = ProductPrice::query()
+        $pricesByProductUnit = ProductPrice::query()
             ->whereIn('product_id', $productIds)
-            ->get();
+            ->get()
+            ->groupBy('product_unit_id');
 
         foreach ($products as $product) {
-            $unitId = $product->matched_unit?->id;
-            if (! $unitId) {
-                $product->resolved_price = (float) ($product->cost_price ?? 0.0000);
+            $baseCost = (float) ($product->cost_price ?? 0.0000);
+
+            if ($product->relationLoaded('units')) {
+                foreach ($product->units as $productUnit) {
+                    $productUnit->resolved_price = $this->resolveUnitPrice(
+                        $pricesByProductUnit->get($productUnit->id),
+                        $priceListId,
+                        $baseCost,
+                        (float) ($productUnit->conversion_factor ?? 1.0)
+                    );
+                }
+            }
+
+            /** @var ProductUnit|null $matchedUnit */
+            $matchedUnit = $product->matched_unit;
+            if (! $matchedUnit) {
+                $product->resolved_price = $baseCost;
                 continue;
             }
 
-            $unitPrices = $allPrices
-                ->where('product_id', $product->id)
-                ->where('product_unit_id', $unitId);
+            $matchedPrice = $this->resolveUnitPrice(
+                $pricesByProductUnit->get($matchedUnit->id),
+                $priceListId,
+                $baseCost,
+                (float) ($matchedUnit->conversion_factor ?? 1.0)
+            );
 
+            $matchedUnit->resolved_price = $matchedPrice;
+            $product->resolved_price = $matchedPrice;
+        }
+    }
+
+    /**
+     * حساب سعر وحدة واحدة حسب قائمة الأسعار المطلوبة مع fallback لأول سعر مسجل أو التكلفة المضروبة بمعامل التحويل
+     */
+    protected function resolveUnitPrice(
+        ?SupportCollection $unitPrices,
+        ?int $priceListId,
+        float $baseCost,
+        float $conversionFactor
+    ): float {
+        if ($unitPrices !== null && $unitPrices->isNotEmpty()) {
             $priceRecord = null;
             if ($priceListId !== null) {
                 $priceRecord = $unitPrices->firstWhere('price_list_id', $priceListId);
@@ -462,10 +827,14 @@ class ProductService
                 $priceRecord = $unitPrices->first();
             }
 
-            $product->resolved_price = $priceRecord
-                ? (float) $priceRecord->price
-                : (float) ($product->cost_price ?? 0.0000);
+            if ($priceRecord) {
+                return (float) $priceRecord->price;
+            }
         }
+
+        $factor = $conversionFactor > 0 ? $conversionFactor : 1.0;
+
+        return round($baseCost * $factor, 4);
     }
 
     /**
@@ -485,24 +854,38 @@ class ProductService
             ]);
 
             if (! empty($unitData['prices'])) {
-                foreach ($unitData['prices'] as $priceData) {
+                $uniquePrices = collect($unitData['prices'])
+                    ->filter(fn ($p) => ! empty($p['price_list_id']))
+                    ->unique('price_list_id')
+                    ->values();
+
+                foreach ($uniquePrices as $priceData) {
                     $productUnit->prices()->create([
                         'product_id' => $product->id,
                         'price_list_id' => $priceData['price_list_id'],
                         'price' => $priceData['price'],
+                        'profit_margin' => $priceData['profit_margin'] ?? null,
                         'min_quantity' => $priceData['min_quantity'] ?? 1.0000,
                     ]);
                 }
             }
 
             if (! empty($unitData['barcodes'])) {
-                foreach ($unitData['barcodes'] as $barcode) {
-                    if (! empty($barcode)) {
-                        $productUnit->barcodes()->create([
-                            'product_id' => $product->id,
-                            'barcode' => $barcode,
-                        ]);
-                    }
+                $cleanBarcodes = collect($unitData['barcodes'])
+                    ->filter(fn ($b) => is_string($b) && trim($b) !== '')
+                    ->map(fn ($b) => trim($b))
+                    ->unique()
+                    ->values();
+
+                foreach ($cleanBarcodes as $barcode) {
+                    ProductBarcode::onlyTrashed()
+                        ->where('barcode', $barcode)
+                        ->forceDelete();
+
+                    $productUnit->barcodes()->create([
+                        'product_id' => $product->id,
+                        'barcode' => $barcode,
+                    ]);
                 }
             }
         }
@@ -533,6 +916,11 @@ class ProductService
             $productUnit->barcodes()->withTrashed()->forceDelete();
             $productUnit->prices()->withTrashed()->forceDelete();
             $productUnit->delete();
+        }
+
+        foreach ($product->boms()->withTrashed()->get() as $bom) {
+            $bom->items()->withTrashed()->forceDelete();
+            $bom->forceDelete();
         }
 
         $product->reorderRules()->withTrashed()->forceDelete();

@@ -29,6 +29,7 @@ class PosShiftController extends Controller
             'search',
             'status',
             'user_id',
+            'pos_terminal_id',
             'warehouse_id',
             'branch_id',
             'date_from',

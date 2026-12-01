@@ -7,12 +7,14 @@ namespace App\Modules\Sales\Services;
 use App\Models\User;
 use App\Modules\Accounting\Models\BankAccount;
 use App\Modules\Accounting\Models\Box;
+use App\Modules\Accounting\Models\Currency;
 use App\Modules\Core\Services\SequenceService;
 use App\Modules\Inventory\Models\Bom;
 use App\Modules\Inventory\Models\Product;
 use App\Modules\Inventory\Models\ProductStock;
 use App\Modules\Inventory\Models\ProductUnit;
 use App\Modules\Inventory\Services\StockMovementService;
+use App\Modules\Sales\Models\PosShift;
 use App\Modules\Sales\Models\SalesInvoice;
 use App\Modules\Sales\Models\SalesInvoiceItem;
 use Carbon\Carbon;
@@ -37,7 +39,7 @@ class SalesInvoiceService
                 'warehouse',
                 'costCenter',
                 'currency',
-                'shift',
+                'shift.terminal',
                 'creator',
                 'payments.box',
                 'payments.bankAccount',
@@ -86,6 +88,13 @@ class SalesInvoiceService
             $query->where('shift_id', $filters['shift_id']);
         }
 
+        if (! empty($filters['pos_terminal_id'])) {
+            $terminalId = (int) $filters['pos_terminal_id'];
+            $query->whereHas('shift', function (Builder $shiftQuery) use ($terminalId): void {
+                $shiftQuery->where('pos_terminal_id', $terminalId);
+            });
+        }
+
         if (! empty($filters['channel'])) {
             $query->where('channel', $filters['channel']);
         }
@@ -112,7 +121,7 @@ class SalesInvoiceService
             'warehouse',
             'costCenter',
             'currency',
-            'shift',
+            'shift.terminal',
             'creator',
             'updater',
             'items.product.units.unit',
@@ -158,22 +167,63 @@ class SalesInvoiceService
         return DB::transaction(function () use ($data, $userId): SalesInvoice {
             $user = User::find($userId);
 
+            $shift = null;
+            $terminal = null;
+
+            if (! empty($data['shift_id'])) {
+                $shift = PosShift::with('terminal')->find((int) $data['shift_id']);
+
+                if (! $shift) {
+                    throw new RuntimeException('الوردية المحددة غير موجودة بالنظام.');
+                }
+
+                if ($shift->status !== 'open') {
+                    throw new RuntimeException('لا يمكن إصدار فاتورة على وردية مغلقة، يرجى فتح وردية نشطة أولاً.');
+                }
+
+                $terminal = $shift->terminal;
+            }
+
             $invoiceDate = ! empty($data['invoice_date'])
                 ? Carbon::parse($data['invoice_date'])
                 : Carbon::now();
 
-            $branchId = isset($data['branch_id']) ? (int) $data['branch_id'] : null;
-            $warehouseId = ! empty($data['warehouse_id'])
-                ? (int) $data['warehouse_id']
-                : (int) ($user?->default_warehouse_id ?? 0);
+            // عند ارتباط الوردية بنقطة بيع، تُورّث هوية المستودع والفرع ومركز التكلفة مباشرة من النقطة لضمان عزل الأنشطة
+            $branchId = $terminal?->branch_id !== null
+                ? (int) $terminal->branch_id
+                : ($shift?->branch_id !== null
+                    ? (int) $shift->branch_id
+                    : (isset($data['branch_id']) ? (int) $data['branch_id'] : null));
+
+            $warehouseId = $terminal?->warehouse_id
+                ? (int) $terminal->warehouse_id
+                : (! empty($data['warehouse_id'])
+                    ? (int) $data['warehouse_id']
+                    : ($shift?->warehouse_id
+                        ? (int) $shift->warehouse_id
+                        : (int) ($user?->default_warehouse_id ?? 0)));
 
             if ($warehouseId <= 0) {
                 throw new RuntimeException('يجب تحديد المستودع أو تعيين مستودع افتراضي للمستخدم.');
             }
 
-            $costCenterId = array_key_exists('cost_center_id', $data) && $data['cost_center_id'] !== null
-                ? (int) $data['cost_center_id']
-                : ($user?->default_cost_center_id ? (int) $user->default_cost_center_id : null);
+            $costCenterId = $terminal?->cost_center_id
+                ? (int) $terminal->cost_center_id
+                : (array_key_exists('cost_center_id', $data) && $data['cost_center_id'] !== null
+                    ? (int) $data['cost_center_id']
+                    : ($user?->default_cost_center_id ? (int) $user->default_cost_center_id : null));
+
+            $partnerId = ! empty($data['partner_id'])
+                ? (int) $data['partner_id']
+                : ($terminal?->default_partner_id ? (int) $terminal->default_partner_id : 0);
+
+            if ($partnerId <= 0) {
+                throw new RuntimeException('يجب تحديد العميل أو تعيين عميل افتراضي لنقطة البيع.');
+            }
+
+            $currencyId = $this->resolveDefaultCurrencyId(
+                ! empty($data['currency_id']) ? (int) $data['currency_id'] : null
+            );
 
             $invoiceNumber = $this->sequenceService->generateNumber(
                 'sales_invoice',
@@ -187,6 +237,9 @@ class SalesInvoiceService
             $paidAmount = 0.0;
             $paymentsToCreate = [];
 
+            $defaultBoxId = $terminal?->box_id ?? $user?->default_box_id;
+            $defaultBankAccountId = $terminal?->bank_account_id ?? $user?->default_bank_account_id;
+
             if (! empty($data['payments']) && is_array($data['payments'])) {
                 foreach ($data['payments'] as $paymentData) {
                     $amount = round((float) $paymentData['amount'], 2);
@@ -194,12 +247,12 @@ class SalesInvoiceService
                         $method = $paymentData['payment_method'];
                         $boxId = ! empty($paymentData['box_id'])
                             ? (int) $paymentData['box_id']
-                            : ($method === 'cash' && $user?->default_box_id ? (int) $user->default_box_id : null);
+                            : ($method === 'cash' && $defaultBoxId ? (int) $defaultBoxId : null);
 
                         $bankAccountId = ! empty($paymentData['bank_account_id'])
                             ? (int) $paymentData['bank_account_id']
-                            : (in_array($method, ['card', 'bank_transfer'], true) && $user?->default_bank_account_id
-                                ? (int) $user->default_bank_account_id
+                            : (in_array($method, ['card', 'bank_transfer'], true) && $defaultBankAccountId
+                                ? (int) $defaultBankAccountId
                                 : null);
 
                         $paymentData['box_id'] = $boxId;
@@ -226,14 +279,14 @@ class SalesInvoiceService
                 'reference_number' => $data['reference_number'] ?? null,
                 'invoice_date' => $invoiceDate,
                 'due_date' => ! empty($data['due_date']) ? Carbon::parse($data['due_date'])->toDateString() : null,
-                'partner_id' => $data['partner_id'],
+                'partner_id' => $partnerId,
                 'customer_name_text' => $data['customer_name_text'] ?? null,
                 'branch_id' => $branchId,
                 'warehouse_id' => $warehouseId,
                 'cost_center_id' => $costCenterId,
-                'currency_id' => $data['currency_id'] ?? null,
+                'currency_id' => $currencyId,
                 'exchange_rate' => $data['exchange_rate'] ?? 1.0000,
-                'shift_id' => $data['shift_id'] ?? null,
+                'shift_id' => $shift?->id,
                 'channel' => $data['channel'] ?? 'standard',
                 'order_type' => $data['order_type'] ?? 'standard',
                 'table_label' => $data['table_label'] ?? null,
@@ -290,7 +343,7 @@ class SalesInvoiceService
                     'shift_id' => $invoice->shift_id,
                     'payment_method' => $pData['payment_method'],
                     'amount' => $pData['amount'],
-                    'currency_id' => $invoice->currency_id,
+                    'currency_id' => $currencyId,
                     'exchange_rate' => $invoice->exchange_rate,
                     'box_id' => $pData['box_id'] ?? null,
                     'bank_account_id' => $pData['bank_account_id'] ?? null,
@@ -321,6 +374,16 @@ class SalesInvoiceService
         }
 
         return DB::transaction(function () use ($invoice, $data, $userId): SalesInvoice {
+            $isSettling = ! empty($data['auto_post'])
+                || (! empty($data['payments']) && is_array($data['payments']));
+
+            if ($invoice->shift_id && $isSettling) {
+                $invoice->loadMissing('shift');
+                if ($invoice->shift && $invoice->shift->status !== 'open') {
+                    throw new RuntimeException('لا يمكن تحصيل أو ترحيل فاتورة مرتبطة بوردية مغلقة.');
+                }
+            }
+
             $wasPosted = ($invoice->posting_status === 'posted');
 
             if ($wasPosted) {
@@ -332,6 +395,12 @@ class SalesInvoiceService
                     'posted_at' => null,
                 ]);
             }
+
+            $currencyId = $this->resolveDefaultCurrencyId(
+                array_key_exists('currency_id', $data) && $data['currency_id'] !== null
+                    ? (int) $data['currency_id']
+                    : ($invoice->currency_id ? (int) $invoice->currency_id : null)
+            );
 
             $itemsPayload = $data['items'] ?? $invoice->items()->get()->map(function (SalesInvoiceItem $item): array {
                 return [
@@ -359,7 +428,7 @@ class SalesInvoiceService
             $totalAmount = $calculatedData['total_amount'];
 
             if (array_key_exists('payments', $data)) {
-                $this->syncInvoicePayments($invoice, $data['payments'] ?? [], $userId);
+                $this->syncInvoicePayments($invoice, $data['payments'] ?? [], $userId, $currencyId);
             }
 
             $existingPaymentsTotal = round((float) $invoice->payments()->sum('amount'), 2);
@@ -384,8 +453,8 @@ class SalesInvoiceService
                 'branch_id' => array_key_exists('branch_id', $data) ? $data['branch_id'] : $invoice->branch_id,
                 'warehouse_id' => $data['warehouse_id'] ?? $invoice->warehouse_id,
                 'cost_center_id' => array_key_exists('cost_center_id', $data) ? $data['cost_center_id'] : $invoice->cost_center_id,
-                'currency_id' => array_key_exists('currency_id', $data) ? $data['currency_id'] : $invoice->currency_id,
-                'exchange_rate' => $data['exchange_rate'] ?? $invoice->exchange_rate,
+                'currency_id' => $currencyId,
+                'exchange_rate' => $data['exchange_rate'] ?? ($invoice->exchange_rate ?: 1.0000),
                 'channel' => $data['channel'] ?? $invoice->channel,
                 'order_type' => $data['order_type'] ?? $invoice->order_type,
                 'table_label' => array_key_exists('table_label', $data) ? $data['table_label'] : $invoice->table_label,
@@ -464,6 +533,14 @@ class SalesInvoiceService
             if ($wasPosted) {
                 if ($invoice->status === 'draft') {
                     $invoice->update(['status' => 'confirmed']);
+                }
+                return $this->post($invoice->fresh(), $userId);
+            }
+
+            // دعم إغلاق وترحيل الفواتير المعلّقة والطاولات المفتوحة في خطوة ذرية واحدة
+            if (! empty($data['auto_post']) && $invoice->posting_status !== 'posted') {
+                if ($invoice->status === 'draft') {
+                    $this->confirm($invoice, $userId);
                 }
                 return $this->post($invoice->fresh(), $userId);
             }
@@ -642,9 +719,23 @@ class SalesInvoiceService
         });
     }
 
-    protected function syncInvoicePayments(SalesInvoice $invoice, array $paymentsData, int $userId): void
-    {
+    protected function syncInvoicePayments(
+        SalesInvoice $invoice,
+        array $paymentsData,
+        int $userId,
+        ?int $currencyId = null
+    ): void {
         $user = User::find($userId);
+        $invoice->loadMissing('shift.terminal');
+        $terminal = $invoice->shift?->terminal;
+
+        $resolvedCurrencyId = $this->resolveDefaultCurrencyId(
+            $currencyId ?? ($invoice->currency_id ? (int) $invoice->currency_id : null)
+        );
+
+        $defaultBoxId = $terminal?->box_id ?? $user?->default_box_id;
+        $defaultBankAccountId = $terminal?->bank_account_id ?? $user?->default_bank_account_id;
+
         $existingPayments = $invoice->payments()->get()->keyBy('id');
 
         $submittedIds = collect($paymentsData)
@@ -668,18 +759,19 @@ class SalesInvoiceService
             $method = $pData['payment_method'];
             $boxId = ! empty($pData['box_id'])
                 ? (int) $pData['box_id']
-                : ($method === 'cash' && $user?->default_box_id ? (int) $user->default_box_id : null);
+                : ($method === 'cash' && $defaultBoxId ? (int) $defaultBoxId : null);
 
             $bankAccountId = ! empty($pData['bank_account_id'])
                 ? (int) $pData['bank_account_id']
-                : (in_array($method, ['card', 'bank_transfer'], true) && $user?->default_bank_account_id
-                    ? (int) $user->default_bank_account_id
+                : (in_array($method, ['card', 'bank_transfer'], true) && $defaultBankAccountId
+                    ? (int) $defaultBankAccountId
                     : null);
 
             if (! empty($pData['id']) && $existingPayments->has((int) $pData['id'])) {
                 $existingPayments->get((int) $pData['id'])->update([
                     'payment_method' => $method,
                     'amount' => $amount,
+                    'currency_id' => $resolvedCurrencyId,
                     'box_id' => $boxId,
                     'bank_account_id' => $bankAccountId,
                     'transaction_reference' => $pData['transaction_reference'] ?? null,
@@ -698,8 +790,8 @@ class SalesInvoiceService
                     'shift_id' => $invoice->shift_id,
                     'payment_method' => $method,
                     'amount' => $amount,
-                    'currency_id' => $invoice->currency_id,
-                    'exchange_rate' => $invoice->exchange_rate,
+                    'currency_id' => $resolvedCurrencyId,
+                    'exchange_rate' => $invoice->exchange_rate ?: 1.0000,
                     'box_id' => $boxId,
                     'bank_account_id' => $bankAccountId,
                     'transaction_reference' => $pData['transaction_reference'] ?? null,
@@ -709,6 +801,23 @@ class SalesInvoiceService
                 ]);
             }
         }
+    }
+
+    protected function resolveDefaultCurrencyId(?int $currencyId = null): int
+    {
+        if ($currencyId !== null && $currencyId > 0) {
+            return $currencyId;
+        }
+
+        $defaultId = Currency::base()->value('id')
+            ?? Currency::where('is_active', true)->orderBy('id')->value('id')
+            ?? Currency::orderBy('id')->value('id');
+
+        if (! $defaultId) {
+            throw new RuntimeException('لا توجد عملة افتراضية معرّفة في النظام، يرجى تعريف العملة المحلية في جدول العملات أولاً.');
+        }
+
+        return (int) $defaultId;
     }
 
     protected function validateStockAvailability(SalesInvoice $invoice, int $userId): void

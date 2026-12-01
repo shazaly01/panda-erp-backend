@@ -21,8 +21,10 @@ class PosProductResource extends JsonResource
 
         return [
             'id' => $this->id,
+            'category_id' => $this->category_id !== null ? (int) $this->category_id : null,
             'name' => $this->name,
             'sku' => $this->sku,
+            'type' => $this->type,
             'tracking_type' => $this->tracking_type,
             'matched_barcode' => $this->matched_barcode ?? null,
             'is_weight_barcode' => (bool) ($this->is_weight_barcode ?? false),

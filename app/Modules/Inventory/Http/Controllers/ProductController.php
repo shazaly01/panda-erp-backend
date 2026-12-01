@@ -10,6 +10,7 @@ use App\Modules\Inventory\Http\Requests\Products\StoreProductRequest;
 use App\Modules\Inventory\Http\Requests\Products\UpdateProductRequest;
 use App\Modules\Inventory\Http\Resources\PosProductResource;
 use App\Modules\Inventory\Http\Resources\ProductResource;
+use App\Modules\Inventory\Models\Category;
 use App\Modules\Inventory\Models\Product;
 use App\Modules\Inventory\Services\ProductService;
 use Illuminate\Http\JsonResponse;
@@ -37,11 +38,38 @@ class ProductController extends Controller
         $priceListId = $request->filled('price_list_id') ? (int) $request->input('price_list_id') : null;
         $limit = (int) $request->input('limit', 10);
 
+        $categoryIds = [];
+        if ($request->filled('category_ids') && is_array($request->input('category_ids'))) {
+            $categoryIds = array_merge($categoryIds, $request->input('category_ids'));
+        }
+        if ($request->filled('category_id')) {
+            $categoryIds[] = (int) $request->input('category_id');
+        }
+        $categoryIds = $categoryIds !== []
+            ? array_values(array_unique(array_map('intval', $categoryIds)))
+            : null;
+
+        $canBePurchased = $request->filled('can_be_purchased')
+            ? $request->boolean('can_be_purchased')
+            : null;
+
+        // الافتراضي لنقطة البيع هو الأصناف القابلة للبيع فقط، إلا إذا كان البحث موجهاً للمشتريات
+        if ($request->filled('can_be_sold')) {
+            $canBeSold = $request->boolean('can_be_sold');
+        } elseif ($canBePurchased !== null) {
+            $canBeSold = null;
+        } else {
+            $canBeSold = true;
+        }
+
         $products = $this->productService->fastSearch(
             search: $search,
             warehouseId: $warehouseId,
             priceListId: $priceListId,
-            limit: $limit
+            limit: $limit,
+            categoryIds: $categoryIds,
+            canBeSold: $canBeSold,
+            canBePurchased: $canBePurchased
         );
 
         return PosProductResource::collection($products);
@@ -78,7 +106,10 @@ class ProductController extends Controller
         }
 
         if ($request->filled('category_id')) {
-            $query->where('category_id', $request->input('category_id'));
+            $categoryIds = Category::getDescendantIds([(int) $request->input('category_id')]);
+            if ($categoryIds !== []) {
+                $query->whereIn('category_id', $categoryIds);
+            }
         }
 
         if ($request->filled('type')) {
@@ -89,15 +120,24 @@ class ProductController extends Controller
             $search = $request->input('search');
             $query->where(function ($q) use ($search) {
                 $q->where('name', 'like', "%{$search}%")
-                  ->orWhere('sku', 'like', "%{$search}%")
-                  ->orWhereHas('barcodes', function ($b) use ($search) {
-                      $b->where('barcode', 'like', "%{$search}%");
-                  });
+                    ->orWhere('sku', 'like', "%{$search}%")
+                    ->orWhere('aliases', 'like', "%{$search}%")
+                    ->orWhereHas('barcodes', function ($b) use ($search) {
+                        $b->where('barcode', 'like', "%{$search}%");
+                    });
             });
         }
 
         if ($request->filled('is_active')) {
             $query->where('is_active', $request->boolean('is_active'));
+        }
+
+        if ($request->filled('can_be_sold')) {
+            $query->where('can_be_sold', $request->boolean('can_be_sold'));
+        }
+
+        if ($request->filled('can_be_purchased')) {
+            $query->where('can_be_purchased', $request->boolean('can_be_purchased'));
         }
 
         if ($request->boolean('all')) {
@@ -119,8 +159,6 @@ class ProductController extends Controller
         return ProductResource::collection($products);
     }
 
-   
-
     /**
      * إنشاء صنف جديد باستخدام StoreProductRequest
      */
@@ -135,7 +173,7 @@ class ProductController extends Controller
     }
 
     /**
-     * عرض تفاصيل صنف محدد
+     * عرض تفاصيل صنف محدد مع وحداته وأسعاره ومكونات التجميع الافتراضية
      */
     public function show(Product $product): ProductResource
     {
@@ -147,6 +185,8 @@ class ProductController extends Controller
             'units.prices.priceList',
             'units.barcodes',
             'reorderRules.warehouse',
+            'boms.items.rawMaterial.units.unit',
+            'boms.items.productUnit.unit',
         ]);
 
         return new ProductResource($product);

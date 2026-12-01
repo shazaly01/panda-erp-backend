@@ -21,6 +21,7 @@ class PosShift extends Model
     protected $fillable = [
         'shift_number',
         'user_id',
+        'pos_terminal_id',
         'branch_id',
         'warehouse_id',
         'status',
@@ -39,6 +40,7 @@ class PosShift extends Model
     ];
 
     protected $casts = [
+        'pos_terminal_id' => 'integer',
         'opening_cash' => 'decimal:2',
         'closing_cash' => 'decimal:2',
         'actual_cash' => 'decimal:2',
@@ -54,6 +56,11 @@ class PosShift extends Model
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class, 'user_id');
+    }
+
+    public function terminal(): BelongsTo
+    {
+        return $this->belongsTo(PosTerminal::class, 'pos_terminal_id');
     }
 
     public function closedBy(): BelongsTo

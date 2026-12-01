@@ -19,7 +19,7 @@ class FastSearchProductRequest extends FormRequest
     }
 
     /**
-     * توحيد اسم المستودع قبل التحقق.
+     * توحيد اسم المستودع وتهيئة فلاتر التصنيفات والأعلام المنطقية قبل التحقق.
      *
      * بعض الواجهات الحالية ترسل store_id، بينما ProductController يقرأ
      * warehouse_id. نقبل الاسم القديم كاسم بديل دون تغيير المتحكم أو الواجهات.
@@ -31,6 +31,33 @@ class FastSearchProductRequest extends FormRequest
             $this->merge([
                 'warehouse_id' => $this->input('store_id'),
             ]);
+        }
+
+        // دعم تمرير category_ids كسلسلة مفصولة بفواصل في طلبات GET (مثال: 1,2,3)
+        if ($this->filled('category_ids') && is_string($this->input('category_ids'))) {
+            $ids = array_values(array_filter(
+                array_map('trim', explode(',', $this->input('category_ids'))),
+                static fn (string $value): bool => $value !== ''
+            ));
+
+            $this->merge([
+                'category_ids' => $ids,
+            ]);
+        }
+
+        // توحيد القيم النصية "true"/"false" القادمة في رابط الاستعلام لتمر بسلاسة عبر قاعدة boolean
+        foreach (['can_be_sold', 'can_be_purchased'] as $flag) {
+            if ($this->has($flag) && is_string($this->input($flag))) {
+                $normalized = filter_var(
+                    $this->input($flag),
+                    FILTER_VALIDATE_BOOLEAN,
+                    FILTER_NULL_ON_FAILURE
+                );
+
+                if ($normalized !== null) {
+                    $this->merge([$flag => $normalized]);
+                }
+            }
         }
     }
 
@@ -47,6 +74,11 @@ class FastSearchProductRequest extends FormRequest
             'store_id' => ['nullable', 'integer'],
             'price_list_id' => ['nullable', 'integer'],
             'limit' => ['nullable', 'integer', 'min:1', 'max:50'],
+            'category_id' => ['nullable', 'integer'],
+            'category_ids' => ['nullable', 'array'],
+            'category_ids.*' => ['integer'],
+            'can_be_sold' => ['nullable', 'boolean'],
+            'can_be_purchased' => ['nullable', 'boolean'],
         ];
     }
 
@@ -86,6 +118,11 @@ class FastSearchProductRequest extends FormRequest
             'limit.integer' => 'الحد الأقصى لعدد النتائج يجب أن يكون رقماً صحيحاً.',
             'limit.min' => 'يجب ألا يقل عدد النتائج عن 1.',
             'limit.max' => 'الحد الأقصى لعدد النتائج هو 50 نتيجة.',
+            'category_id.integer' => 'معرف التصنيف يجب أن يكون رقماً صحيحاً.',
+            'category_ids.array' => 'معرفات التصنيفات يجب أن تكون مصفوفة صالحة.',
+            'category_ids.*.integer' => 'كل معرف تصنيف يجب أن يكون رقماً صحيحاً.',
+            'can_be_sold.boolean' => 'فلتر إتاحة البيع يجب أن يكون قيمة منطقية.',
+            'can_be_purchased.boolean' => 'فلتر إتاحة الشراء يجب أن يكون قيمة منطقية.',
         ];
     }
 }

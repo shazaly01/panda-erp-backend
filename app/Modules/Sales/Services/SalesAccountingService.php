@@ -8,6 +8,7 @@ use App\Modules\Accounting\DTO\JournalEntryDetailDto;
 use App\Modules\Accounting\DTO\JournalEntryDto;
 use App\Modules\Accounting\Enums\EntrySource;
 use App\Modules\Accounting\Models\Account;
+use App\Modules\Accounting\Models\Currency;
 use App\Modules\Accounting\Models\JournalEntry;
 use App\Modules\Accounting\Services\AccountMappingService;
 use App\Modules\Accounting\Services\JournalEntryService;
@@ -25,7 +26,10 @@ class SalesAccountingService
 
     public function createInvoiceJournalEntry(SalesInvoice $invoice): ?JournalEntry
     {
-        $invoice->loadMissing(['items', 'partner']);
+        $invoice->loadMissing(['items.product', 'partner']);
+
+        $costCenterId = $invoice->cost_center_id ? (int) $invoice->cost_center_id : null;
+        $currencyId = $this->resolveCurrencyId($invoice->currency_id ? (int) $invoice->currency_id : null);
 
         $receivableAccountId = $this->resolveAccountId('sales_receivable', '11201');
         $revenueAccountId = $this->resolveAccountId('sales_revenue', '4101');
@@ -48,24 +52,26 @@ class SalesAccountingService
             );
         }
 
-        // 2. الطرف المدين: الخصم المسموح به للعميل إن وجد
+        // 2. الطرف المدين: الخصم المسموح به للعميل إن وجد (حساب قائمة دخل مرتبط بمركز التكلفة)
         $discountAmount = round((float) $invoice->discount_amount, 4);
         if ($discountAmount > 0) {
             $details[] = new JournalEntryDetailDto(
                 account_id: $discountAllowedAccountId,
                 debit: $discountAmount,
                 credit: 0.0,
+                cost_center_id: $costCenterId,
                 description: "خصم مسموح به - فاتورة مبيعات رقم: {$invoice->invoice_number}"
             );
         }
 
-        // 3. الطرف الدائن: إيرادات المبيعات بقيمة المجموع قبل الخصم والضريبة
+        // 3. الطرف الدائن: إيرادات المبيعات بقيمة المجموع قبل الخصم والضريبة (حساب قائمة دخل مرتبط بمركز التكلفة)
         $subtotal = round((float) $invoice->subtotal, 4);
         if ($subtotal > 0) {
             $details[] = new JournalEntryDetailDto(
                 account_id: $revenueAccountId,
                 debit: 0.0,
                 credit: $subtotal,
+                cost_center_id: $costCenterId,
                 description: "إيراد مبيعات - فاتورة رقم: {$invoice->invoice_number}"
             );
         }
@@ -81,13 +87,14 @@ class SalesAccountingService
             );
         }
 
-        // 5. الطرف الدائن: رسوم الخدمة ورسوم التوصيل إن وجدت
+        // 5. الطرف الدائن: رسوم الخدمة ورسوم التوصيل إن وجدت (حسابات قائمة دخل مرتبطة بمركز التكلفة)
         $serviceCharge = round((float) $invoice->service_charge, 4);
         if ($serviceCharge > 0) {
             $details[] = new JournalEntryDetailDto(
                 account_id: $revenueAccountId,
                 debit: 0.0,
                 credit: $serviceCharge,
+                cost_center_id: $costCenterId,
                 description: "إيراد رسوم خدمة - فاتورة رقم: {$invoice->invoice_number}"
             );
         }
@@ -98,23 +105,28 @@ class SalesAccountingService
                 account_id: $revenueAccountId,
                 debit: 0.0,
                 credit: $deliveryFee,
+                cost_center_id: $costCenterId,
                 description: "إيراد رسوم توصيل - فاتورة رقم: {$invoice->invoice_number}"
             );
         }
 
-        // 6. قيد تكلفة البضاعة المباعة والمخزون (الجرد المستمر)
+        // 6. قيد تكلفة البضاعة المباعة والمخزون (الجرد المستمر للأصناف المخزنية فقط)
         $totalCost = 0.0;
         foreach ($invoice->items as $item) {
+            if ($item->product && $item->product->type === 'service') {
+                continue;
+            }
             $totalCost += ((float) $item->cost_price * (float) $item->quantity);
         }
         $totalCost = round($totalCost, 4);
 
         if ($totalCost > 0) {
-            // مدين: تكلفة البضاعة المباعة COGS
+            // مدين: تكلفة البضاعة المباعة COGS (حساب قائمة دخل مرتبط بمركز التكلفة)
             $details[] = new JournalEntryDetailDto(
                 account_id: $cogsAccountId,
                 debit: $totalCost,
                 credit: 0.0,
+                cost_center_id: $costCenterId,
                 description: "تكلفة البضاعة المباعة (COGS) - فاتورة رقم: {$invoice->invoice_number}"
             );
 
@@ -131,12 +143,12 @@ class SalesAccountingService
             return null;
         }
 
-        return DB::transaction(function () use ($invoice, $details): JournalEntry {
+        return DB::transaction(function () use ($invoice, $details, $currencyId): JournalEntry {
             $entryDto = new JournalEntryDto(
                 date: $invoice->invoice_date?->format('Y-m-d') ?? now()->toDateString(),
                 details: $details,
                 description: "قيد إثبات فاتورة مبيعات رقم: {$invoice->invoice_number}",
-                currency_id: (int) $invoice->currency_id,
+                currency_id: $currencyId,
                 source: EntrySource::Sales->value,
                 reference_type: SalesInvoice::class,
                 reference_id: (int) $invoice->id
@@ -161,6 +173,7 @@ class SalesAccountingService
         }
 
         $invoice->loadMissing('partner');
+        $currencyId = $this->resolveCurrencyId($invoice->currency_id ? (int) $invoice->currency_id : null);
         $receivableAccountId = $this->resolveAccountId('sales_receivable', '11201');
         $customerName = $invoice->partner?->name ?? 'العميل';
 
@@ -181,12 +194,12 @@ class SalesAccountingService
             ),
         ];
 
-        return DB::transaction(function () use ($invoice, $details, $referenceNumber): JournalEntry {
+        return DB::transaction(function () use ($invoice, $details, $referenceNumber, $currencyId): JournalEntry {
             $entryDto = new JournalEntryDto(
                 date: now()->toDateString(),
                 details: $details,
                 description: "قيد تحصيل دفعة على فاتورة مبيعات رقم: {$invoice->invoice_number}" . ($referenceNumber ? " (مرجع: {$referenceNumber})" : ''),
-                currency_id: (int) $invoice->currency_id,
+                currency_id: $currencyId,
                 source: EntrySource::Sales->value,
                 reference_type: SalesInvoice::class,
                 reference_id: (int) $invoice->id
@@ -214,7 +227,10 @@ class SalesAccountingService
 
     public function createReturnJournalEntry(SalesReturn $return): ?JournalEntry
     {
-        $return->loadMissing(['items', 'partner']);
+        $return->loadMissing(['items.product', 'partner']);
+
+        $costCenterId = $return->cost_center_id ? (int) $return->cost_center_id : null;
+        $currencyId = $this->resolveCurrencyId($return->currency_id ? (int) $return->currency_id : null);
 
         $receivableAccountId = $this->resolveAccountId('sales_receivable', '11201');
         $returnSalesAccountId = $this->resolveAccountId('sales_returns', '4102');
@@ -225,13 +241,14 @@ class SalesAccountingService
 
         $details = [];
 
-        // 1. الطرف المدين: مردودات ومسموحات المبيعات
+        // 1. الطرف المدين: مردودات ومسموحات المبيعات (حساب قائمة دخل مرتبط بمركز التكلفة)
         $subtotal = round((float) $return->subtotal, 4);
         if ($subtotal > 0) {
             $details[] = new JournalEntryDetailDto(
                 account_id: $returnSalesAccountId,
                 debit: $subtotal,
                 credit: 0.0,
+                cost_center_id: $costCenterId,
                 description: "إثبات مردودات مبيعات - إشعار دائن رقم: {$return->return_number}"
             );
         }
@@ -247,13 +264,14 @@ class SalesAccountingService
             );
         }
 
-        // 3. الطرف الدائن: عكس الخصم المسموح به الممنوح سابقاً إن وجد
+        // 3. الطرف الدائن: عكس الخصم المسموح به الممنوح سابقاً إن وجد (حساب قائمة دخل مرتبط بمركز التكلفة)
         $discountAmount = round((float) $return->discount_amount, 4);
         if ($discountAmount > 0) {
             $details[] = new JournalEntryDetailDto(
                 account_id: $discountAllowedAccountId,
                 debit: 0.0,
                 credit: $discountAmount,
+                cost_center_id: $costCenterId,
                 description: "عكس خصم مسموح به لمردود مبيعات رقم: {$return->return_number}"
             );
         }
@@ -270,9 +288,12 @@ class SalesAccountingService
             );
         }
 
-        // 5. عكس قيد تكلفة البضاعة المباعة وإعادة تقييم المخزون للأصناف السليمة (item_condition = good)
+        // 5. عكس قيد تكلفة البضاعة المباعة وإعادة تقييم المخزون للأصناف المخزنية السليمة فقط (item_condition = good)
         $totalCost = 0.0;
         foreach ($return->items as $item) {
+            if ($item->product && $item->product->type === 'service') {
+                continue;
+            }
             if ($item->item_condition === 'good') {
                 $totalCost += ((float) $item->cost_price * (float) $item->quantity);
             }
@@ -288,11 +309,12 @@ class SalesAccountingService
                 description: "إعادة إدخال بضاعة مرتجعة سليمة للمخزون - مردود رقم: {$return->return_number}"
             );
 
-            // دائن: عكس تكلفة البضاعة المباعة COGS
+            // دائن: عكس تكلفة البضاعة المباعة COGS (حساب قائمة دخل مرتبط بمركز التكلفة)
             $details[] = new JournalEntryDetailDto(
                 account_id: $cogsAccountId,
                 debit: 0.0,
                 credit: $totalCost,
+                cost_center_id: $costCenterId,
                 description: "عكس تكلفة بضاعة مباعة لمردود مبيعات رقم: {$return->return_number}"
             );
         }
@@ -301,12 +323,12 @@ class SalesAccountingService
             return null;
         }
 
-        return DB::transaction(function () use ($return, $details): JournalEntry {
+        return DB::transaction(function () use ($return, $details, $currencyId): JournalEntry {
             $entryDto = new JournalEntryDto(
                 date: $return->return_date?->format('Y-m-d') ?? now()->toDateString(),
                 details: $details,
                 description: "قيد إثبات مردود مبيعات رقم: {$return->return_number}",
-                currency_id: (int) $return->currency_id,
+                currency_id: $currencyId,
                 source: EntrySource::Sales->value,
                 reference_type: SalesReturn::class,
                 reference_id: (int) $return->id
@@ -331,6 +353,7 @@ class SalesAccountingService
         }
 
         $return->loadMissing('partner');
+        $currencyId = $this->resolveCurrencyId($return->currency_id ? (int) $return->currency_id : null);
         $receivableAccountId = $this->resolveAccountId('sales_receivable', '11201');
         $customerName = $return->partner?->name ?? 'العميل';
 
@@ -351,12 +374,12 @@ class SalesAccountingService
             ),
         ];
 
-        return DB::transaction(function () use ($return, $details, $referenceNumber): JournalEntry {
+        return DB::transaction(function () use ($return, $details, $referenceNumber, $currencyId): JournalEntry {
             $entryDto = new JournalEntryDto(
                 date: now()->toDateString(),
                 details: $details,
                 description: "قيد رد وصرف مبلغ مردود مبيعات رقم: {$return->return_number}" . ($referenceNumber ? " (مرجع: {$referenceNumber})" : ''),
-                currency_id: (int) $return->currency_id,
+                currency_id: $currencyId,
                 source: EntrySource::Sales->value,
                 reference_type: SalesReturn::class,
                 reference_id: (int) $return->id
@@ -380,6 +403,23 @@ class SalesAccountingService
                 $entry->forceDelete();
             }
         });
+    }
+
+    protected function resolveCurrencyId(?int $currencyId = null): int
+    {
+        if ($currencyId !== null && $currencyId > 0) {
+            return $currencyId;
+        }
+
+        $defaultId = Currency::base()->value('id')
+            ?? Currency::where('is_active', true)->orderBy('id')->value('id')
+            ?? Currency::orderBy('id')->value('id');
+
+        if (! $defaultId) {
+            throw new RuntimeException('لا توجد عملة افتراضية معرّفة في النظام، يرجى تعريف العملة المحلية في جدول العملات أولاً.');
+        }
+
+        return (int) $defaultId;
     }
 
     protected function resolveAccountId(string $mappingKey, string $defaultCode): int

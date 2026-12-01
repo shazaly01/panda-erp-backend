@@ -32,6 +32,8 @@ class ProductResource extends JsonResource
             'valuation_method' => $this->valuation_method,
             'cost_price' => $this->cost_price !== null ? (float) $this->cost_price : 0.0,
             'is_active' => (bool) $this->is_active,
+            'can_be_sold' => (bool) ($this->can_be_sold ?? true),
+            'can_be_purchased' => (bool) ($this->can_be_purchased ?? true),
 
             // الرصيد المخزني المتاح للمستودع المحدد
             'current_stock' => $this->when(
@@ -72,7 +74,12 @@ class ProductResource extends JsonResource
 
             // الوحدات والأسعار والباركودات
             'units' => $this->whenLoaded('units', function () {
-                return $this->units->map(function ($productUnit) {
+                $baseCost = $this->cost_price !== null ? (float) $this->cost_price : 0.0;
+
+                return $this->units->map(function ($productUnit) use ($baseCost) {
+                    $factor = (float) ($productUnit->conversion_factor ?? 1.0);
+                    $unitCost = $baseCost * ($factor > 0 ? $factor : 1.0);
+
                     return [
                         'id' => $productUnit->id,
                         'unit_id' => $productUnit->unit_id,
@@ -82,12 +89,20 @@ class ProductResource extends JsonResource
                         'is_purchase_unit' => (bool) $productUnit->is_purchase_unit,
                         'is_sale_unit' => (bool) $productUnit->is_sale_unit,
                         'prices' => $productUnit->relationLoaded('prices')
-                            ? $productUnit->prices->map(function ($price) {
+                            ? $productUnit->prices->map(function ($price) use ($unitCost) {
+                                $salePrice = (float) $price->price;
+                                $profitMargin = $price->profit_margin !== null
+                                    ? (float) $price->profit_margin
+                                    : ($salePrice > 0 && $unitCost > 0
+                                        ? round((($salePrice - $unitCost) / $salePrice) * 100, 4)
+                                        : null);
+
                                 return [
                                     'id' => $price->id,
                                     'price_list_id' => $price->price_list_id,
                                     'price_list_name' => $price->relationLoaded('priceList') ? $price->priceList?->name : null,
-                                    'price' => (float) $price->price,
+                                    'price' => $salePrice,
+                                    'profit_margin' => $profitMargin,
                                     'min_quantity' => (float) $price->min_quantity,
                                 ];
                             })
@@ -112,6 +127,57 @@ class ProductResource extends JsonResource
                         'is_active' => (bool) $rule->is_active,
                     ];
                 });
+            }),
+
+            // بيانات قائمة المكونات الافتراضية (BOM) للصنف التجميعي
+            'default_bom_id' => $this->whenLoaded('boms', function () {
+                $defaultBom = $this->boms->firstWhere('is_default', true) ?? $this->boms->first();
+
+                return $defaultBom?->id;
+            }),
+            'has_multiple_boms' => $this->whenLoaded('boms', fn () => $this->boms->count() > 1, false),
+            'bom_items' => $this->whenLoaded('boms', function () {
+                $defaultBom = $this->boms->firstWhere('is_default', true) ?? $this->boms->first();
+
+                if (! $defaultBom || ! $defaultBom->relationLoaded('items')) {
+                    return [];
+                }
+
+                return $defaultBom->items->map(function ($item) {
+                    $rawMaterial = $item->relationLoaded('rawMaterial') ? $item->rawMaterial : null;
+                    $productUnit = $item->relationLoaded('productUnit') ? $item->productUnit : null;
+
+                    return [
+                        'id' => $item->id,
+                        'raw_material_id' => $item->raw_material_id,
+                        'raw_material_name' => $rawMaterial?->name,
+                        'raw_material_sku' => $rawMaterial?->sku,
+                        'raw_material_cost_price' => $rawMaterial?->cost_price !== null
+                            ? (float) $rawMaterial->cost_price
+                            : 0.0,
+                        'product_unit_id' => $item->product_unit_id,
+                        'unit_name' => $productUnit && $productUnit->relationLoaded('unit')
+                            ? $productUnit->unit?->name
+                            : null,
+                        'conversion_factor' => $productUnit?->conversion_factor !== null
+                            ? (float) $productUnit->conversion_factor
+                            : 1.0,
+                        'quantity' => (float) $item->quantity,
+                        'waste_percentage' => $item->waste_percentage !== null
+                            ? (float) $item->waste_percentage
+                            : 0.0,
+                        'notes' => $item->notes,
+                        'available_units' => ($rawMaterial && $rawMaterial->relationLoaded('units'))
+                            ? $rawMaterial->units->map(fn ($u) => [
+                                'id' => $u->id,
+                                'unit_id' => $u->unit_id,
+                                'unit_name' => $u->relationLoaded('unit') ? $u->unit?->name : null,
+                                'conversion_factor' => (float) $u->conversion_factor,
+                                'is_base_unit' => (bool) $u->is_base_unit,
+                            ])->values()->all()
+                            : [],
+                    ];
+                })->values();
             }),
 
             'created_at' => $this->created_at?->toDateTimeString(),

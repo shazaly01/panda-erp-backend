@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Sales\Http\Requests\Invoice;
 
 use App\Modules\Inventory\Models\ProductUnit;
+use App\Modules\Sales\Models\SalesInvoice;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Validator;
 
@@ -13,6 +14,53 @@ class UpdateSalesInvoiceRequest extends FormRequest
     public function authorize(): bool
     {
         return true;
+    }
+
+    /**
+     * توريث الصندوق النقدي والحساب البنكي تلقائياً من نقطة البيع المرتبطة بوردية الفاتورة
+     * عند تعديل أو تحصيل فاتورة معلّقة أو طاولة مفتوحة
+     */
+    protected function prepareForValidation(): void
+    {
+        $payments = $this->input('payments');
+        if (! is_array($payments) || $payments === []) {
+            return;
+        }
+
+        $invoice = $this->route('salesInvoice');
+        $terminal = null;
+
+        if ($invoice instanceof SalesInvoice) {
+            $invoice->loadMissing('shift.terminal');
+            $terminal = $invoice->shift?->terminal;
+        }
+
+        $user = $this->user();
+        $defaultBoxId = $terminal?->box_id ?? $user?->default_box_id;
+        $defaultBankAccountId = $terminal?->bank_account_id ?? $user?->default_bank_account_id;
+        $paymentsUpdated = false;
+
+        foreach ($payments as $index => $payment) {
+            if (! is_array($payment)) {
+                continue;
+            }
+
+            $method = $payment['payment_method'] ?? null;
+
+            if ($method === 'cash' && empty($payment['box_id']) && $defaultBoxId) {
+                $payments[$index]['box_id'] = (int) $defaultBoxId;
+                $paymentsUpdated = true;
+            }
+
+            if (in_array($method, ['card', 'bank_transfer'], true) && empty($payment['bank_account_id']) && $defaultBankAccountId) {
+                $payments[$index]['bank_account_id'] = (int) $defaultBankAccountId;
+                $paymentsUpdated = true;
+            }
+        }
+
+        if ($paymentsUpdated) {
+            $this->merge(['payments' => $payments]);
+        }
     }
 
     public function rules(): array
@@ -36,6 +84,7 @@ class UpdateSalesInvoiceRequest extends FormRequest
             'delivery_fee' => ['nullable', 'numeric', 'min:0'],
             'notes' => ['nullable', 'string', 'max:2000'],
             'terms_conditions' => ['nullable', 'string', 'max:2000'],
+            'auto_post' => ['nullable', 'boolean'],
 
             // بنود الفاتورة
             'items' => ['sometimes', 'required', 'array', 'min:1'],
@@ -65,9 +114,33 @@ class UpdateSalesInvoiceRequest extends FormRequest
     public function withValidator(Validator $validator): void
     {
         $validator->after(function (Validator $validator): void {
+            $this->validateShiftIsOpenForSettlement($validator);
             $this->validateItemsMinimumPrices($validator);
             $this->validatePaymentsTotal($validator);
         });
+    }
+
+    protected function validateShiftIsOpenForSettlement(Validator $validator): void
+    {
+        $invoice = $this->route('salesInvoice');
+        if (! $invoice instanceof SalesInvoice || ! $invoice->shift_id) {
+            return;
+        }
+
+        $isSettling = $this->boolean('auto_post')
+            || (is_array($this->input('payments')) && $this->input('payments') !== []);
+
+        if (! $isSettling) {
+            return;
+        }
+
+        $invoice->loadMissing('shift');
+        if ($invoice->shift && $invoice->shift->status !== 'open') {
+            $validator->errors()->add(
+                'auto_post',
+                'لا يمكن تحصيل أو ترحيل فاتورة مرتبطة بوردية مغلقة.'
+            );
+        }
     }
 
     protected function validateItemsMinimumPrices(Validator $validator): void

@@ -18,11 +18,13 @@ class ProductPrice extends Model
         'product_id',
         'product_unit_id',
         'price',
+        'profit_margin',
         'min_quantity',
     ];
 
     protected $casts = [
         'price' => 'decimal:4',
+        'profit_margin' => 'decimal:4',
         'min_quantity' => 'decimal:4',
     ];
 

@@ -34,6 +34,7 @@ class SalesInvoiceController extends Controller
             'warehouse_id',
             'branch_id',
             'shift_id',
+            'pos_terminal_id',
             'channel',
             'order_type',
             'date_from',

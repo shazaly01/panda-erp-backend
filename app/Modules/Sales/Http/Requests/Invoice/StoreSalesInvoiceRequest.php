@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace App\Modules\Sales\Http\Requests\Invoice;
 
 use App\Modules\Inventory\Models\ProductUnit;
+use App\Modules\Sales\Models\PosShift;
 use Illuminate\Foundation\Http\FormRequest;
-use Illuminate\Validation\Rule;
 use Illuminate\Validation\Validator;
 
 class StoreSalesInvoiceRequest extends FormRequest
@@ -14,6 +14,85 @@ class StoreSalesInvoiceRequest extends FormRequest
     public function authorize(): bool
     {
         return true;
+    }
+
+    /**
+     * توريث القيم الافتراضية تلقائياً من نقطة البيع المرتبطة بالوردية (أو من إعدادات المستخدم)
+     * قبل تنفيذ قواعد التحقق بحيث لا يضطر الكاشير لإرسالها يدوياً في كل فاتورة
+     */
+    protected function prepareForValidation(): void
+    {
+        $user = $this->user();
+        $shiftId = $this->input('shift_id');
+        $shift = null;
+
+        if (is_numeric($shiftId) && (int) $shiftId > 0) {
+            $shift = PosShift::with('terminal')->find((int) $shiftId);
+        }
+
+        $terminal = $shift?->terminal;
+        $merged = [];
+
+        if (! $this->filled('warehouse_id')) {
+            $warehouseId = $terminal?->warehouse_id
+                ?? $shift?->warehouse_id
+                ?? $user?->default_warehouse_id;
+
+            if ($warehouseId) {
+                $merged['warehouse_id'] = (int) $warehouseId;
+            }
+        }
+
+        if (! $this->filled('branch_id')) {
+            $branchId = $terminal?->branch_id ?? $shift?->branch_id;
+            if ($branchId !== null) {
+                $merged['branch_id'] = (int) $branchId;
+            }
+        }
+
+        if (! $this->filled('cost_center_id')) {
+            $costCenterId = $terminal?->cost_center_id ?? $user?->default_cost_center_id;
+            if ($costCenterId) {
+                $merged['cost_center_id'] = (int) $costCenterId;
+            }
+        }
+
+        if (! $this->filled('partner_id') && $terminal?->default_partner_id) {
+            $merged['partner_id'] = (int) $terminal->default_partner_id;
+        }
+
+        $payments = $this->input('payments');
+        if (is_array($payments) && $payments !== []) {
+            $defaultBoxId = $terminal?->box_id ?? $user?->default_box_id;
+            $defaultBankAccountId = $terminal?->bank_account_id ?? $user?->default_bank_account_id;
+            $paymentsUpdated = false;
+
+            foreach ($payments as $index => $payment) {
+                if (! is_array($payment)) {
+                    continue;
+                }
+
+                $method = $payment['payment_method'] ?? null;
+
+                if ($method === 'cash' && empty($payment['box_id']) && $defaultBoxId) {
+                    $payments[$index]['box_id'] = (int) $defaultBoxId;
+                    $paymentsUpdated = true;
+                }
+
+                if (in_array($method, ['card', 'bank_transfer'], true) && empty($payment['bank_account_id']) && $defaultBankAccountId) {
+                    $payments[$index]['bank_account_id'] = (int) $defaultBankAccountId;
+                    $paymentsUpdated = true;
+                }
+            }
+
+            if ($paymentsUpdated) {
+                $merged['payments'] = $payments;
+            }
+        }
+
+        if ($merged !== []) {
+            $this->merge($merged);
+        }
     }
 
     public function rules(): array
@@ -56,42 +135,8 @@ class StoreSalesInvoiceRequest extends FormRequest
             'payments' => ['nullable', 'array'],
             'payments.*.payment_method' => ['required_with:payments', 'string', 'in:cash,card,bank_transfer,on_account'],
             'payments.*.amount' => ['required_with:payments', 'numeric', 'gt:0'],
-            'payments.*.box_id' => [
-                Rule::requiredIf(function (): bool {
-                    $payments = $this->input('payments', []);
-                    if (! is_array($payments)) {
-                        return false;
-                    }
-                    foreach ($payments as $payment) {
-                        if (($payment['payment_method'] ?? null) === 'cash' && empty($payment['box_id'])) {
-                            return true;
-                        }
-                    }
-
-                    return false;
-                }),
-                'nullable',
-                'integer',
-                'exists:boxes,id',
-            ],
-            'payments.*.bank_account_id' => [
-                Rule::requiredIf(function (): bool {
-                    $payments = $this->input('payments', []);
-                    if (! is_array($payments)) {
-                        return false;
-                    }
-                    foreach ($payments as $payment) {
-                        if (in_array($payment['payment_method'] ?? null, ['card', 'bank_transfer'], true) && empty($payment['bank_account_id'])) {
-                            return true;
-                        }
-                    }
-
-                    return false;
-                }),
-                'nullable',
-                'integer',
-                'exists:bank_accounts,id',
-            ],
+            'payments.*.box_id' => ['nullable', 'integer', 'exists:boxes,id'],
+            'payments.*.bank_account_id' => ['nullable', 'integer', 'exists:bank_accounts,id'],
             'payments.*.transaction_reference' => ['nullable', 'string', 'max:100'],
             'payments.*.notes' => ['nullable', 'string', 'max:500'],
         ];
@@ -100,9 +145,25 @@ class StoreSalesInvoiceRequest extends FormRequest
     public function withValidator(Validator $validator): void
     {
         $validator->after(function (Validator $validator): void {
+            $this->validateShiftIsOpen($validator);
             $this->validateItemsMinimumPrices($validator);
             $this->validatePaymentsTotal($validator);
         });
+    }
+
+    protected function validateShiftIsOpen(Validator $validator): void
+    {
+        if ($validator->errors()->has('shift_id') || ! $this->filled('shift_id')) {
+            return;
+        }
+
+        $shift = PosShift::find((int) $this->input('shift_id'));
+        if ($shift && $shift->status !== 'open') {
+            $validator->errors()->add(
+                'shift_id',
+                'لا يمكن إصدار فاتورة على وردية مغلقة، يرجى فتح وردية نشطة أولاً.'
+            );
+        }
     }
 
     protected function validateItemsMinimumPrices(Validator $validator): void

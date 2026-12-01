@@ -7,6 +7,7 @@ namespace App\Modules\Inventory\Http\Requests\Categories;
 use App\Modules\Inventory\Models\Category;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\Validator;
 
 class UpdateCategoryRequest extends FormRequest
 {
@@ -17,7 +18,7 @@ class UpdateCategoryRequest extends FormRequest
     {
         $category = $this->route('category');
 
-        return $this->user()->can('update', $category);
+        return $category && ($this->user()->can('update', $category) ?? false);
     }
 
     /**
@@ -46,6 +47,41 @@ class UpdateCategoryRequest extends FormRequest
             'description' => ['nullable', 'string', 'max:1000'],
             'is_active' => ['sometimes', 'boolean'],
         ];
+    }
+
+    /**
+     * منع تعيين التصنيف كأب لنفسه أو لأحد تصنيفاته الفرعية لتجنب الحلقة المفرغة في الشجرة
+     */
+    public function withValidator(Validator $validator): void
+    {
+        $validator->after(function (Validator $validator): void {
+            if ($validator->errors()->has('parent_id') || ! $this->filled('parent_id')) {
+                return;
+            }
+
+            $category = $this->route('category');
+            $categoryId = is_object($category) ? (int) $category->id : (int) $category;
+            $parentId = (int) $this->input('parent_id');
+
+            if ($categoryId <= 0) {
+                return;
+            }
+
+            if ($parentId === $categoryId) {
+                $validator->errors()->add('parent_id', 'لا يمكن تعيين التصنيف كتصنيف أب لنفسه.');
+
+                return;
+            }
+
+            $forbiddenParentIds = Category::getDescendantIds([$categoryId]);
+
+            if (in_array($parentId, $forbiddenParentIds, true)) {
+                $validator->errors()->add(
+                    'parent_id',
+                    'لا يمكن نقل التصنيف تحت أحد تصنيفاته الفرعية لتجنب الحلقة المفرغة في الشجرة.'
+                );
+            }
+        });
     }
 
     /**
