@@ -26,6 +26,20 @@ class ProductResource extends JsonResource
             'aliases' => $this->aliases,
             'sku' => $this->sku,
             'description' => $this->description,
+            'image_url' => $this->relationLoaded('image') ? $this->image?->url : null,
+            'image' => $this->whenLoaded('image', function () {
+                if (! $this->image) {
+                    return null;
+                }
+
+                return [
+                    'id' => $this->image->id,
+                    'name' => $this->image->name,
+                    'url' => $this->image->url,
+                    'file_size' => $this->image->file_size,
+                    'extension' => $this->image->extension,
+                ];
+            }),
             'type' => $this->type,
             'inventory_policy' => $this->inventory_policy,
             'tracking_type' => $this->tracking_type,

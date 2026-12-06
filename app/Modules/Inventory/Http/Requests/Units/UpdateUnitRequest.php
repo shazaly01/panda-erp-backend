@@ -36,7 +36,7 @@ class UpdateUnitRequest extends FormRequest
                     ->where(fn ($q) => $q->whereNull('deleted_at'))
                     ->ignore($unitId),
             ],
-            'symbol' => ['required', 'string', 'max:20'],
+            'symbol' => ['nullable', 'string', 'max:20'],
             'is_active' => ['sometimes', 'boolean'],
         ];
     }
@@ -49,7 +49,6 @@ class UpdateUnitRequest extends FormRequest
         return [
             'name.required' => 'اسم وحدة القياس مطلوب.',
             'name.unique' => 'اسم وحدة القياس مستخدم من قبل.',
-            'symbol.required' => 'رمز/اختصار وحدة القياس مطلوب.',
         ];
     }
 }

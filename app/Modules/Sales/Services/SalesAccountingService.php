@@ -16,6 +16,7 @@ use App\Modules\Sales\Models\SalesInvoice;
 use App\Modules\Sales\Models\SalesReturn;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
+use Throwable;
 
 class SalesAccountingService
 {
@@ -31,11 +32,11 @@ class SalesAccountingService
         $costCenterId = $invoice->cost_center_id ? (int) $invoice->cost_center_id : null;
         $currencyId = $this->resolveCurrencyId($invoice->currency_id ? (int) $invoice->currency_id : null);
 
-        $receivableAccountId = $this->resolveAccountId('sales_receivable', '11201');
+        $receivableAccountId = $this->resolveAccountId('sales_receivables', '11201');
         $revenueAccountId = $this->resolveAccountId('sales_revenue', '4101');
         $taxVatOutputAccountId = $this->resolveAccountId('tax_vat_output', '21201');
         $discountAllowedAccountId = $this->resolveAccountId('sales_discount_allowed', '4103');
-        $cogsAccountId = $this->resolveAccountId('cost_of_goods_sold', '5101');
+        $cogsAccountId = $this->resolveAccountId('sales_cogs', '5101');
         $inventoryAssetAccountId = $this->resolveAccountId('inventory_asset', '11301');
 
         $details = [];
@@ -174,7 +175,7 @@ class SalesAccountingService
 
         $invoice->loadMissing('partner');
         $currencyId = $this->resolveCurrencyId($invoice->currency_id ? (int) $invoice->currency_id : null);
-        $receivableAccountId = $this->resolveAccountId('sales_receivable', '11201');
+        $receivableAccountId = $this->resolveAccountId('sales_receivables', '11201');
         $customerName = $invoice->partner?->name ?? 'العميل';
 
         $details = [
@@ -232,11 +233,11 @@ class SalesAccountingService
         $costCenterId = $return->cost_center_id ? (int) $return->cost_center_id : null;
         $currencyId = $this->resolveCurrencyId($return->currency_id ? (int) $return->currency_id : null);
 
-        $receivableAccountId = $this->resolveAccountId('sales_receivable', '11201');
+        $receivableAccountId = $this->resolveAccountId('sales_receivables', '11201');
         $returnSalesAccountId = $this->resolveAccountId('sales_returns', '4102');
         $taxVatOutputAccountId = $this->resolveAccountId('tax_vat_output', '21201');
         $discountAllowedAccountId = $this->resolveAccountId('sales_discount_allowed', '4103');
-        $cogsAccountId = $this->resolveAccountId('cost_of_goods_sold', '5101');
+        $cogsAccountId = $this->resolveAccountId('sales_cogs', '5101');
         $inventoryAssetAccountId = $this->resolveAccountId('inventory_asset', '11301');
 
         $details = [];
@@ -354,7 +355,7 @@ class SalesAccountingService
 
         $return->loadMissing('partner');
         $currencyId = $this->resolveCurrencyId($return->currency_id ? (int) $return->currency_id : null);
-        $receivableAccountId = $this->resolveAccountId('sales_receivable', '11201');
+        $receivableAccountId = $this->resolveAccountId('sales_receivables', '11201');
         $customerName = $return->partner?->name ?? 'العميل';
 
         $details = [
@@ -424,9 +425,13 @@ class SalesAccountingService
 
     protected function resolveAccountId(string $mappingKey, string $defaultCode): int
     {
-        $accountId = $this->accountMappingService->getAccountId($mappingKey);
-        if ($accountId) {
-            return (int) $accountId;
+        try {
+            $accountId = $this->accountMappingService->getAccountId($mappingKey);
+            if ($accountId) {
+                return (int) $accountId;
+            }
+        } catch (Throwable) {
+            // في حال عدم ضبط المفتاح في التوجيه المحاسبي، يتم الانتقال تلقائياً للكود الافتراضي في دليل الحسابات
         }
 
         $fallbackId = Account::where('code', $defaultCode)->value('id');

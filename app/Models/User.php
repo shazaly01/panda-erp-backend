@@ -33,6 +33,7 @@ class User extends Authenticatable
         'default_warehouse_id',
         'default_box_id',
         'default_bank_account_id',
+        'default_pos_terminal_id',
         'stock_control',
     ];
 
@@ -54,10 +55,11 @@ class User extends Authenticatable
     protected function casts(): array
     {
         return [
-            'email_verified_at' => 'datetime',
-            'phone_verified_at' => 'datetime',
-            'password'          => 'hashed',
-            'stock_control'     => 'boolean',
+            'email_verified_at'       => 'datetime',
+            'phone_verified_at'       => 'datetime',
+            'password'                => 'hashed',
+            'default_pos_terminal_id' => 'integer',
+            'stock_control'           => 'boolean',
         ];
     }
 
@@ -87,5 +89,10 @@ class User extends Authenticatable
     public function defaultBankAccount()
     {
         return $this->belongsTo(\App\Modules\Accounting\Models\BankAccount::class, 'default_bank_account_id');
+    }
+
+    public function defaultPosTerminal()
+    {
+        return $this->belongsTo(\App\Modules\Sales\Models\PosTerminal::class, 'default_pos_terminal_id');
     }
 }

@@ -22,6 +22,20 @@ class CategoryResource extends JsonResource
             'name' => $this->name,
             'code' => $this->code,
             'description' => $this->description,
+            'image_url' => $this->relationLoaded('image') ? $this->image?->url : null,
+            'image' => $this->whenLoaded('image', function () {
+                if (! $this->image) {
+                    return null;
+                }
+
+                return [
+                    'id' => $this->image->id,
+                    'name' => $this->image->name,
+                    'url' => $this->image->url,
+                    'file_size' => $this->image->file_size,
+                    'extension' => $this->image->extension,
+                ];
+            }),
             'full_path' => $this->full_path,
             'is_active' => (bool) $this->is_active,
             'parent' => new self($this->whenLoaded('parent')),

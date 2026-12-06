@@ -4,10 +4,14 @@ declare(strict_types=1);
 
 namespace App\Modules\Inventory\Models;
 
+use App\Enums\DocumentType;
+use App\Models\Document;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\MorphMany;
+use Illuminate\Database\Eloquent\Relations\MorphOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Category extends Model
@@ -70,6 +74,24 @@ class Category extends Model
     public function products(): HasMany
     {
         return $this->hasMany(Product::class, 'category_id');
+    }
+
+    /**
+     * جميع المستندات والصور المؤرشفة لهذا التصنيف
+     */
+    public function documents(): MorphMany
+    {
+        return $this->morphMany(Document::class, 'documentable');
+    }
+
+    /**
+     * الصورة الرئيسية المعتمدة للتصنيف
+     */
+    public function image(): MorphOne
+    {
+        return $this->morphOne(Document::class, 'documentable')
+            ->where('document_type', DocumentType::CATEGORY_IMAGE->value)
+            ->latest('id');
     }
 
     /**

@@ -5,14 +5,17 @@ declare(strict_types=1);
 namespace App\Modules\Accounting\Http\Controllers;
 
 use App\Http\Controllers\Controller;
-use Illuminate\Http\JsonResponse;
-use App\Modules\Accounting\Models\JournalEntry;
-use App\Modules\Accounting\Services\JournalEntryService;
+use App\Modules\Accounting\DTO\JournalEntryDetailDto;
+use App\Modules\Accounting\DTO\JournalEntryDto;
+use App\Modules\Accounting\Enums\EntrySource;
+use App\Modules\Accounting\Enums\EntryStatus;
 use App\Modules\Accounting\Http\Requests\StoreJournalEntryRequest;
 use App\Modules\Accounting\Http\Requests\UpdateJournalEntryRequest;
 use App\Modules\Accounting\Http\Resources\JournalEntryResource;
-use App\Modules\Accounting\DTO\JournalEntryDto;
-use App\Modules\Accounting\DTO\JournalEntryDetailDto;
+use App\Modules\Accounting\Models\JournalEntry;
+use App\Modules\Accounting\Services\JournalEntryService;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 
 class JournalEntryController extends Controller
 {
@@ -20,13 +23,74 @@ class JournalEntryController extends Controller
         protected JournalEntryService $service
     ) {}
 
-    public function index()
+    public function index(Request $request)
     {
         $this->authorize('viewAny', JournalEntry::class);
 
-        $entries = JournalEntry::with(['details', 'creator'])
-            ->latest('date')
-            ->paginate(20);
+        $query = JournalEntry::query()
+            ->with(['details', 'creator']);
+
+        // 1. البحث السريع (رقم القيد، البيان العام، البيان الفرعي، كود أو اسم الحساب)
+        $rawSearch = $request->query('search');
+        $search = is_scalar($rawSearch) ? trim((string) $rawSearch) : '';
+        if ($search !== '') {
+            $cleanNumberSearch = ltrim($search, '#');
+
+            $query->where(function ($q) use ($search, $cleanNumberSearch) {
+                $q->where('entry_number', 'like', "%{$search}%")
+                    ->orWhere('description', 'like', "%{$search}%");
+
+                if ($cleanNumberSearch !== '' && $cleanNumberSearch !== $search) {
+                    $q->orWhere('entry_number', 'like', "%{$cleanNumberSearch}%");
+                }
+
+                $q->orWhereHas('details', function ($detailQuery) use ($search) {
+                    $detailQuery->where('description', 'like', "%{$search}%")
+                        ->orWhereHas('account', function ($accountQuery) use ($search) {
+                            $accountQuery->where('name', 'like', "%{$search}%")
+                                ->orWhere('code', 'like', "%{$search}%");
+                        });
+                });
+            });
+        }
+
+        // 2. فلتر حالة القيد (مسودة / مُرحل)
+        $rawStatus = $request->query('status');
+        $status = is_scalar($rawStatus) ? trim((string) $rawStatus) : '';
+        if ($status !== '' && ($statusEnum = EntryStatus::tryFrom($status)) !== null) {
+            $query->where('status', $statusEnum->value);
+        }
+
+        // 3. فلتر مصدر القيد (سند صرف، سند قبض، قيد يدوي، مبيعات، مشتريات، إلخ)
+        $rawSource = $request->query('source');
+        $source = is_scalar($rawSource) ? trim((string) $rawSource) : '';
+        if ($source !== '' && ($sourceEnum = EntrySource::tryFrom($source)) !== null) {
+            $query->where('source', $sourceEnum->value);
+        }
+
+        // 4. فلتر النطاق الزمني (من تاريخ / إلى تاريخ)
+        $rawStartDate = $request->query('start_date');
+        $startDate = is_scalar($rawStartDate) ? trim((string) $rawStartDate) : '';
+        if ($startDate !== '') {
+            $query->whereDate('date', '>=', $startDate);
+        }
+
+        $rawEndDate = $request->query('end_date');
+        $endDate = is_scalar($rawEndDate) ? trim((string) $rawEndDate) : '';
+        if ($endDate !== '') {
+            $query->whereDate('date', '<=', $endDate);
+        }
+
+        $rawPerPage = $request->query('per_page', 20);
+        $perPage = is_numeric($rawPerPage) ? (int) $rawPerPage : 20;
+        if ($perPage < 1 || $perPage > 100) {
+            $perPage = 20;
+        }
+
+        $entries = $query
+            ->orderByDesc('date')
+            ->orderByDesc('id')
+            ->paginate($perPage);
 
         return JournalEntryResource::collection($entries);
     }
@@ -41,7 +105,7 @@ class JournalEntryController extends Controller
         return new JournalEntryResource($journalEntry);
     }
 
-  /**
+    /**
      * إنشاء قيد جديد
      */
     public function store(StoreJournalEntryRequest $request, JournalEntryService $service): JsonResponse
@@ -77,7 +141,7 @@ class JournalEntryController extends Controller
 
         return response()->json([
             'message' => 'تم إنشاء القيد بنجاح',
-            'data'    => new JournalEntryResource($entry)
+            'data'    => new JournalEntryResource($entry),
         ], 201);
     }
 
@@ -93,11 +157,11 @@ class JournalEntryController extends Controller
 
         return response()->json([
             'message' => 'تم ترحيل القيد بنجاح',
-            'data'    => new JournalEntryResource($postedEntry)
+            'data'    => new JournalEntryResource($postedEntry),
         ]);
     }
 
-   public function update(UpdateJournalEntryRequest $request, JournalEntry $journalEntry, JournalEntryService $service)
+    public function update(UpdateJournalEntryRequest $request, JournalEntry $journalEntry, JournalEntryService $service)
     {
         // تحويل البيانات إلى DTO (نفس منطق store تماماً)
         $detailsDto = collect($request->details)->map(function ($item) {

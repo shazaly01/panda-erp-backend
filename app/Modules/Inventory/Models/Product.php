@@ -4,11 +4,15 @@ declare(strict_types=1);
 
 namespace App\Modules\Inventory\Models;
 
+use App\Enums\DocumentType;
+use App\Models\Document;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\MorphMany;
+use Illuminate\Database\Eloquent\Relations\MorphOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Product extends Model
@@ -146,5 +150,23 @@ class Product extends Model
     public function serials(): HasMany
     {
         return $this->hasMany(StockSerial::class, 'product_id');
+    }
+
+    /**
+     * جميع المستندات والصور المؤرشفة لهذا المنتج
+     */
+    public function documents(): MorphMany
+    {
+        return $this->morphMany(Document::class, 'documentable');
+    }
+
+    /**
+     * الصورة الرئيسية المعتمدة للمنتج
+     */
+    public function image(): MorphOne
+    {
+        return $this->morphOne(Document::class, 'documentable')
+            ->where('document_type', DocumentType::PRODUCT_IMAGE->value)
+            ->latest('id');
     }
 }

@@ -3,6 +3,7 @@
 namespace App\Http\Requests\User;
 
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 
 class UpdateUserRequest extends FormRequest
 {
@@ -41,6 +42,11 @@ class UpdateUserRequest extends FormRequest
             'default_warehouse_id'    => 'nullable|integer|exists:inventory_warehouses,id',
             'default_box_id'          => 'nullable|integer|exists:boxes,id',
             'default_bank_account_id' => 'nullable|integer|exists:bank_accounts,id',
+            'default_pos_terminal_id' => [
+                'nullable',
+                'integer',
+                Rule::exists('pos_terminals', 'id')->where(fn ($q) => $q->whereNull('deleted_at')),
+            ],
             'stock_control'           => 'nullable|boolean',
         ];
     }

@@ -52,6 +52,7 @@ class RoleService
                     'grant_requests' => 'طلبات المنح والدعم',
                     'inventory'      => 'إدارة المخازن والمخزون',
                     'purchasing'     => 'إدارة المشتريات والموردين',
+                    'sales'          => 'إدارة المبيعات ونقاط البيع',
                     default          => $moduleKey,
                 };
             }

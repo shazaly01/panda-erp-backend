@@ -9,6 +9,7 @@ use App\Models\Document;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Throwable;
 
 class DocumentService
 {
@@ -37,27 +38,37 @@ class DocumentService
             $folder = "dms/{$documentType->value}";
             $path = $file->store($folder, $disk);
 
-            // 4. ترجمة الاسم النصي القادم من الواجهة إلى الموديل البرمجي المقابل في الـ ERP
-            $modelType = match($targetType) {
-                'company' => \App\Models\Company::class,
-                'project' => \App\Models\Project::class,
-                'employee' => \App\Modules\HR\Models\Employee::class,
-                'contract' => \App\Modules\HR\Models\Contract::class,
-            };
+            try {
+                // 4. ترجمة الاسم النصي القادم من الواجهة إلى الموديل البرمجي المقابل في الـ ERP
+                $modelType = match($targetType) {
+                    'company' => \App\Models\Company::class,
+                    'project' => \App\Models\Project::class,
+                    'employee' => \App\Modules\HR\Models\Employee::class,
+                    'contract' => \App\Modules\HR\Models\Contract::class,
+                    'product' => \App\Modules\Inventory\Models\Product::class,
+                    'category' => \App\Modules\Inventory\Models\Category::class,
+                };
 
-            // 5. تسجيل المستند في قاعدة البيانات ككتلة برمجية مكتملة ومتعقبة تحت هوية المستخدم المنفذ
-            return Document::create([
-                'name' => $name,
-                'file_path' => $path,
-                'disk' => $disk,
-                'document_type' => $documentType,
-                'file_size' => $fileSize,
-                'mime_type' => $mimeType,
-                'extension' => $extension,
-                'documentable_id' => $targetId,
-                'documentable_type' => $modelType,
-                'user_id' => $userId,
-            ]);
+                // 5. تسجيل المستند في قاعدة البيانات ككتلة برمجية مكتملة ومتعقبة تحت هوية المستخدم المنفذ
+                return Document::create([
+                    'name' => $name,
+                    'file_path' => $path,
+                    'disk' => $disk,
+                    'document_type' => $documentType,
+                    'file_size' => $fileSize,
+                    'mime_type' => $mimeType,
+                    'extension' => $extension,
+                    'documentable_id' => $targetId,
+                    'documentable_type' => $modelType,
+                    'user_id' => $userId,
+                ]);
+            } catch (Throwable $e) {
+                if ($path && Storage::disk($disk)->exists($path)) {
+                    Storage::disk($disk)->delete($path);
+                }
+
+                throw $e;
+            }
         });
     }
 
@@ -68,6 +79,28 @@ class DocumentService
     {
         DB::transaction(function () use ($document) {
             $document->delete();
+        });
+    }
+
+    /**
+     * الحذف النهائي للمستند مع إزالة الملف الفعلي من قرص التخزين بعد نجاح المعاملة
+     * يُستخدم للصور القابلة للاستبدال (مثل صور الأصناف والتصنيفات) لمنع تراكم الملفات غير المستخدمة في القرص
+     */
+    public function forceDeleteDocument(Document $document): void
+    {
+        $disk = $document->disk;
+        $filePath = $document->file_path;
+
+        DB::transaction(function () use ($document, $disk, $filePath) {
+            $document->forceDelete();
+
+            if ($filePath) {
+                DB::afterCommit(function () use ($disk, $filePath) {
+                    if (Storage::disk($disk)->exists($filePath)) {
+                        Storage::disk($disk)->delete($filePath);
+                    }
+                });
+            }
         });
     }
 

@@ -31,7 +31,7 @@ class PosTerminalController extends Controller
 
         $query = PosTerminal::query()
             ->with($this->terminalRelations())
-            ->withCount('shifts');
+            ->withCount(['shifts', 'openShifts']);
 
         if ($request->filled('search')) {
             $search = (string) $request->input('search');
@@ -80,6 +80,7 @@ class PosTerminalController extends Controller
         $query = PosTerminal::query()
             ->active()
             ->with($this->terminalRelations())
+            ->withCount('openShifts')
             ->orderBy('name');
 
         if ($request->filled('branch_id')) {
@@ -95,7 +96,15 @@ class PosTerminalController extends Controller
                 ->values();
         }
 
-        return PosTerminalResource::collection($terminals);
+        $defaultTerminalId = $user->default_pos_terminal_id
+            ? (int) $user->default_pos_terminal_id
+            : null;
+
+        return PosTerminalResource::collection($terminals)->additional([
+            'meta' => [
+                'default_pos_terminal_id' => $defaultTerminalId,
+            ],
+        ]);
     }
 
     public function store(StorePosTerminalRequest $request): JsonResponse
@@ -124,7 +133,7 @@ class PosTerminalController extends Controller
             'updated_by' => $userId,
         ]);
 
-        $terminal->load($this->terminalRelations())->loadCount('shifts');
+        $terminal->load($this->terminalRelations())->loadCount(['shifts', 'openShifts']);
 
         return (new PosTerminalResource($terminal))
             ->response()
@@ -135,7 +144,7 @@ class PosTerminalController extends Controller
     {
         $this->authorize('view', $posTerminal);
 
-        $posTerminal->load($this->terminalRelations())->loadCount('shifts');
+        $posTerminal->load($this->terminalRelations())->loadCount(['shifts', 'openShifts']);
 
         return (new PosTerminalResource($posTerminal))->response();
     }
@@ -148,7 +157,7 @@ class PosTerminalController extends Controller
         $data['updated_by'] = (int) $request->user()->id;
 
         $posTerminal->update($data);
-        $posTerminal->refresh()->load($this->terminalRelations())->loadCount('shifts');
+        $posTerminal->refresh()->load($this->terminalRelations())->loadCount(['shifts', 'openShifts']);
 
         return (new PosTerminalResource($posTerminal))->response();
     }
@@ -351,6 +360,7 @@ class PosTerminalController extends Controller
             'box',
             'bankAccount',
             'defaultPartner',
+            'openShifts.user',
             'openShift.user',
         ];
     }

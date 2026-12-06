@@ -2,7 +2,10 @@
 
 namespace Database\Seeders;
 
+use App\Models\Permission;
 use Illuminate\Database\Seeder;
+use Spatie\Permission\Models\Role;
+use Spatie\Permission\PermissionRegistrar;
 
 class DatabaseSeeder extends Seeder
 {
@@ -12,6 +15,9 @@ class DatabaseSeeder extends Seeder
             // 1. الصلاحيات والمستخدمين
             PermissionSeeder::class,
             \App\Modules\Accounting\Database\Seeders\AccountingPermissionsSeeder::class,
+            \App\Modules\Inventory\Database\Seeders\InventoryPermissionsSeeder::class,
+            \App\Modules\Purchasing\Database\Seeders\PurchasingPermissionsSeeder::class,
+            \App\Modules\Sales\Database\Seeders\SalesPermissionsSeeder::class,
             UserSeeder::class,
 
             // 2. الإعدادات الأساسية (تسلسل الأرقام)
@@ -40,5 +46,12 @@ class DatabaseSeeder extends Seeder
 
             \App\Modules\HR\Database\Seeders\ViolationTypeSeeder::class,
         ]);
+
+        // 4. تحديث صلاحيات دور Admin ليشمل كافة صلاحيات جميع الموديولات
+        app()[PermissionRegistrar::class]->forgetCachedPermissions();
+        $adminRole = Role::where('name', 'Admin')->where('guard_name', 'api')->first();
+        if ($adminRole) {
+            $adminRole->syncPermissions(Permission::where('guard_name', 'api')->get());
+        }
     }
 }

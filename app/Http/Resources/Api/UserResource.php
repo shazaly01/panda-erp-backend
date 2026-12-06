@@ -20,6 +20,7 @@ class UserResource extends JsonResource
             'default_warehouse_id'    => $this->default_warehouse_id,
             'default_box_id'          => $this->default_box_id,
             'default_bank_account_id' => $this->default_bank_account_id,
+            'default_pos_terminal_id' => $this->default_pos_terminal_id,
             'stock_control'           => (bool) ($this->stock_control ?? true),
             'department_id'           => $this->employee?->department_id,
             'employee_id'             => $this->employee?->id,

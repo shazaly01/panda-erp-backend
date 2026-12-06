@@ -20,6 +20,108 @@ class StoreProductRequest extends FormRequest
     }
 
     /**
+     * تطبيع القيم القادمة عبر multipart/form-data عند إرفاق صورة مع الصنف
+     */
+    protected function prepareForValidation(): void
+    {
+        $normalized = [];
+
+        foreach (['category_id', 'aliases', 'sku', 'description', 'cost_price'] as $nullableField) {
+            if ($this->has($nullableField) && $this->input($nullableField) === '') {
+                $normalized[$nullableField] = null;
+            }
+        }
+
+        foreach (['is_active', 'can_be_sold', 'can_be_purchased'] as $boolField) {
+            if ($this->has($boolField) && is_string($this->input($boolField))) {
+                $boolVal = filter_var($this->input($boolField), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+                if ($boolVal !== null) {
+                    $normalized[$boolField] = $boolVal;
+                }
+            }
+        }
+
+        foreach (['reorder_rules', 'bom_items'] as $arrayField) {
+            if ($this->has($arrayField) && $this->input($arrayField) === '') {
+                $normalized[$arrayField] = [];
+            }
+        }
+
+        if ($this->has('units') && is_array($this->input('units'))) {
+            $units = $this->input('units');
+            foreach ($units as $uIdx => $unit) {
+                if (! is_array($unit)) {
+                    continue;
+                }
+
+                foreach (['is_base_unit', 'is_purchase_unit', 'is_sale_unit'] as $unitBool) {
+                    if (array_key_exists($unitBool, $unit) && is_string($unit[$unitBool])) {
+                        $boolVal = filter_var($unit[$unitBool], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+                        if ($boolVal !== null) {
+                            $units[$uIdx][$unitBool] = $boolVal;
+                        }
+                    }
+                }
+
+                if (array_key_exists('prices', $unit)) {
+                    if ($unit['prices'] === '') {
+                        $units[$uIdx]['prices'] = [];
+                    } elseif (is_array($unit['prices'])) {
+                        foreach ($unit['prices'] as $pIdx => $price) {
+                            if (! is_array($price)) {
+                                continue;
+                            }
+                            foreach (['profit_margin', 'min_quantity'] as $nullablePriceField) {
+                                if (array_key_exists($nullablePriceField, $price) && $price[$nullablePriceField] === '') {
+                                    $units[$uIdx]['prices'][$pIdx][$nullablePriceField] = null;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (array_key_exists('barcodes', $unit) && $unit['barcodes'] === '') {
+                    $units[$uIdx]['barcodes'] = [];
+                }
+            }
+
+            $normalized['units'] = $units;
+        }
+
+        $effectiveRules = $normalized['reorder_rules'] ?? $this->input('reorder_rules');
+        if (is_array($effectiveRules)) {
+            foreach ($effectiveRules as $rIdx => $rule) {
+                if (is_array($rule) && array_key_exists('is_active', $rule) && is_string($rule['is_active'])) {
+                    $boolVal = filter_var($rule['is_active'], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+                    if ($boolVal !== null) {
+                        $effectiveRules[$rIdx]['is_active'] = $boolVal;
+                    }
+                }
+            }
+            $normalized['reorder_rules'] = $effectiveRules;
+        }
+
+        $effectiveBom = $normalized['bom_items'] ?? $this->input('bom_items');
+        if (is_array($effectiveBom)) {
+            foreach ($effectiveBom as $bIdx => $item) {
+                if (! is_array($item)) {
+                    continue;
+                }
+                foreach (['waste_percentage', 'notes'] as $nullableBomField) {
+                    if (array_key_exists($nullableBomField, $item) && $item[$nullableBomField] === '') {
+                        $effectiveBom[$bIdx][$nullableBomField] = null;
+                    }
+                }
+            }
+            $normalized['bom_items'] = $effectiveBom;
+        }
+
+        if ($normalized !== []) {
+            $this->merge($normalized);
+        }
+    }
+
+    /**
      * قواعد التحقق المطبقة على طلب إنشاء المنتج
      */
     public function rules(): array
@@ -39,6 +141,7 @@ class StoreProductRequest extends FormRequest
                 Rule::unique('inventory_products', 'sku')->where(fn ($q) => $q->whereNull('deleted_at')),
             ],
             'description' => ['nullable', 'string'],
+            'image' => ['nullable', 'file', 'image', 'mimes:jpeg,jpg,png,webp', 'max:1024'],
             'type' => [
                 'required',
                 'string',
@@ -138,6 +241,9 @@ class StoreProductRequest extends FormRequest
             'category_id.exists' => 'التصنيف المحدد غير موجود.',
             'name.required' => 'اسم المنتج مطلوب.',
             'sku.unique' => 'رمز SKU مستخدم من قبل.',
+            'image.image' => 'الملف المرفوع يجب أن يكون صورة صالحة.',
+            'image.mimes' => 'صيغة الصورة غير مدعومة. الصيغ المسموحة: JPG, PNG, WEBP.',
+            'image.max' => 'حجم صورة الصنف يجب ألا يتجاوز 1 ميجابايت.',
             'type.required' => 'نوع المنتج مطلوب.',
             'type.in' => 'نوع المنتج المحدد غير صالح (storable, raw_material, composite, service).',
             'inventory_policy.required' => 'سياسة خصم/إصدار المخزون مطلوبة.',

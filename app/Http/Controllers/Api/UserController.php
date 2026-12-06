@@ -10,6 +10,7 @@ use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 
 class UserController extends Controller
 {
@@ -124,6 +125,11 @@ class UserController extends Controller
             'default_cost_center_id'  => 'nullable|integer|exists:cost_centers,id',
             'default_box_id'          => 'nullable|integer|exists:boxes,id',
             'default_bank_account_id' => 'nullable|integer|exists:bank_accounts,id',
+            'default_pos_terminal_id' => [
+                'nullable',
+                'integer',
+                Rule::exists('pos_terminals', 'id')->where(fn ($q) => $q->whereNull('deleted_at')),
+            ],
         ]);
 
         DB::beginTransaction();
@@ -133,6 +139,7 @@ class UserController extends Controller
                 'default_cost_center_id'  => $validated['default_cost_center_id'] ?? $user->default_cost_center_id,
                 'default_box_id'          => $validated['default_box_id'] ?? $user->default_box_id,
                 'default_bank_account_id' => $validated['default_bank_account_id'] ?? $user->default_bank_account_id,
+                'default_pos_terminal_id' => $validated['default_pos_terminal_id'] ?? $user->default_pos_terminal_id,
             ]);
 
             $user->syncRoles($validated['roles']);

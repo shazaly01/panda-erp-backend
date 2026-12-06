@@ -17,10 +17,11 @@ class JournalEntryResource extends JsonResource
             'date' => $this->date->format('Y-m-d'),
 
             'status' => $this->status,
-            'status_label' => $this->status->label(),
+            'status_label' => $this->status?->label(),
 
             'source' => $this->source,
-            'source_label' => $this->source->label(),
+            'source_label' => $this->source?->label(),
+            'source_id' => $this->source_id,
 
             'description' => $this->description,
             'currency_id' => $this->currency_id,

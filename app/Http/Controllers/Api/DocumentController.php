@@ -13,6 +13,7 @@ use App\Services\DocumentService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Storage;
 
 class DocumentController extends Controller
 {
@@ -50,6 +51,8 @@ class DocumentController extends Controller
                 'project' => \App\Models\Project::class,
                 'employee' => \App\Modules\HR\Models\Employee::class,
                 'contract' => \App\Modules\HR\Models\Contract::class,
+                'product' => \App\Modules\Inventory\Models\Product::class,
+                'category' => \App\Modules\Inventory\Models\Category::class,
             };
 
             $query->where('documentable_id', request('target_id'))
@@ -103,8 +106,6 @@ class DocumentController extends Controller
         $this->documentService->deleteDocument($document);
         return response()->noContent();
     }
-
-
 
     /**
      * تحميل الملف إجبارياً للمستخدم (Force Download with Original Name)

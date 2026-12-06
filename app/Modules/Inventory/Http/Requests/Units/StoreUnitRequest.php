@@ -30,7 +30,7 @@ class StoreUnitRequest extends FormRequest
                 'max:255',
                 Rule::unique('inventory_units', 'name')->where(fn ($q) => $q->whereNull('deleted_at')),
             ],
-            'symbol' => ['required', 'string', 'max:20'],
+            'symbol' => ['nullable', 'string', 'max:20'],
             'is_active' => ['sometimes', 'boolean'],
         ];
     }
@@ -43,7 +43,6 @@ class StoreUnitRequest extends FormRequest
         return [
             'name.required' => 'اسم وحدة القياس مطلوب.',
             'name.unique' => 'اسم وحدة القياس مستخدم من قبل.',
-            'symbol.required' => 'رمز/اختصار وحدة القياس مطلوب.',
         ];
     }
 }

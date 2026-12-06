@@ -18,6 +18,8 @@ enum DocumentType: string
     case RECEIPT = 'receipt';
     case PAYMENT_VOUCHER = 'payment_voucher';
     case COMPANY_LICENSE = 'company_license';
+    case PRODUCT_IMAGE = 'product_image';
+    case CATEGORY_IMAGE = 'category_image';
 
     // أنواع عامة ومستقبلية
     case OTHER = 'other';
@@ -30,7 +32,7 @@ enum DocumentType: string
     {
         return match($this) {
             // وثائق عامة لا تشكل خطراً أمنياً ويمكن كاشيرتها
-            self::EMPLOYEE_PHOTO, self::OTHER => 'public',
+            self::EMPLOYEE_PHOTO, self::PRODUCT_IMAGE, self::CATEGORY_IMAGE, self::OTHER => 'public',
 
             // وثائق حساسة جداً يجب حمايتها وتخزينها في مكان مغلق تماماً
             self::EMPLOYEE_CONTRACT,
@@ -59,6 +61,8 @@ enum DocumentType: string
             self::RECEIPT => 'إيصال استلام',
             self::PAYMENT_VOUCHER => 'سند صرف',
             self::COMPANY_LICENSE => 'الرخصة التجارية',
+            self::PRODUCT_IMAGE => 'صورة الصنف',
+            self::CATEGORY_IMAGE => 'صورة التصنيف',
             self::OTHER => 'مستند آخر',
         };
     }

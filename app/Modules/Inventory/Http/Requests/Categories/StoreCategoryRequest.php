@@ -19,6 +19,31 @@ class StoreCategoryRequest extends FormRequest
     }
 
     /**
+     * تطبيع القيم القادمة عبر multipart/form-data عند إرفاق صورة مع التصنيف
+     */
+    protected function prepareForValidation(): void
+    {
+        $normalized = [];
+
+        foreach (['code', 'parent_id', 'description'] as $nullableField) {
+            if ($this->has($nullableField) && $this->input($nullableField) === '') {
+                $normalized[$nullableField] = null;
+            }
+        }
+
+        if ($this->has('is_active') && is_string($this->input('is_active'))) {
+            $boolVal = filter_var($this->input('is_active'), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+            if ($boolVal !== null) {
+                $normalized['is_active'] = $boolVal;
+            }
+        }
+
+        if ($normalized !== []) {
+            $this->merge($normalized);
+        }
+    }
+
+    /**
      * قواعد التحقق الخاصة بإنشاء تصنيف جديد
      */
     public function rules(): array
@@ -37,6 +62,7 @@ class StoreCategoryRequest extends FormRequest
                 Rule::exists('inventory_categories', 'id')->where(fn ($q) => $q->whereNull('deleted_at')),
             ],
             'description' => ['nullable', 'string', 'max:1000'],
+            'image' => ['nullable', 'file', 'image', 'mimes:jpeg,jpg,png,webp', 'max:1024'],
             'is_active' => ['sometimes', 'boolean'],
         ];
     }
@@ -50,6 +76,9 @@ class StoreCategoryRequest extends FormRequest
             'code.unique' => 'رمز التصنيف مستخدم من قبل.',
             'name.required' => 'اسم التصنيف مطلوب.',
             'parent_id.exists' => 'التصنيف الأب المحدد غير موجود.',
+            'image.image' => 'الملف المرفوع يجب أن يكون صورة صالحة.',
+            'image.mimes' => 'صيغة الصورة غير مدعومة. الصيغ المسموحة: JPG, PNG, WEBP.',
+            'image.max' => 'حجم صورة التصنيف يجب ألا يتجاوز 1 ميجابايت.',
         ];
     }
 }

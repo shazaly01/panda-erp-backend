@@ -22,6 +22,33 @@ class UpdateCategoryRequest extends FormRequest
     }
 
     /**
+     * تطبيع القيم القادمة عبر multipart/form-data عند تحديث صورة التصنيف
+     */
+    protected function prepareForValidation(): void
+    {
+        $normalized = [];
+
+        foreach (['code', 'parent_id', 'description'] as $nullableField) {
+            if ($this->has($nullableField) && $this->input($nullableField) === '') {
+                $normalized[$nullableField] = null;
+            }
+        }
+
+        foreach (['is_active', 'remove_image'] as $boolField) {
+            if ($this->has($boolField) && is_string($this->input($boolField))) {
+                $boolVal = filter_var($this->input($boolField), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+                if ($boolVal !== null) {
+                    $normalized[$boolField] = $boolVal;
+                }
+            }
+        }
+
+        if ($normalized !== []) {
+            $this->merge($normalized);
+        }
+    }
+
+    /**
      * قواعد التحقق الخاصة بتحديث التصنيف
      */
     public function rules(): array
@@ -38,13 +65,15 @@ class UpdateCategoryRequest extends FormRequest
                     ->ignore($categoryId)
                     ->where(fn ($q) => $q->whereNull('deleted_at')),
             ],
-            'name' => ['required', 'string', 'max:255'],
+            'name' => ['sometimes', 'required', 'string', 'max:255'],
             'parent_id' => [
                 'nullable',
                 'integer',
                 Rule::exists('inventory_categories', 'id')->where(fn ($q) => $q->whereNull('deleted_at')),
             ],
             'description' => ['nullable', 'string', 'max:1000'],
+            'image' => ['nullable', 'file', 'image', 'mimes:jpeg,jpg,png,webp', 'max:1024'],
+            'remove_image' => ['sometimes', 'boolean'],
             'is_active' => ['sometimes', 'boolean'],
         ];
     }
@@ -93,6 +122,10 @@ class UpdateCategoryRequest extends FormRequest
             'code.unique' => 'رمز التصنيف مستخدم من قبل.',
             'name.required' => 'اسم التصنيف مطلوب.',
             'parent_id.exists' => 'التصنيف الأب المحدد غير موجود.',
+            'image.image' => 'الملف المرفوع يجب أن يكون صورة صالحة.',
+            'image.mimes' => 'صيغة الصورة غير مدعومة. الصيغ المسموحة: JPG, PNG, WEBP.',
+            'image.max' => 'حجم صورة التصنيف يجب ألا يتجاوز 1 ميجابايت.',
+            'remove_image.boolean' => 'حقل إزالة الصورة يجب أن يكون قيمة منطقية.',
         ];
     }
 }

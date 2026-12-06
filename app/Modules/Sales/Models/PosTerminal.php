@@ -180,6 +180,13 @@ class PosTerminal extends Model
         return $this->hasMany(PosShift::class, 'pos_terminal_id');
     }
 
+    public function openShifts(): HasMany
+    {
+        return $this->hasMany(PosShift::class, 'pos_terminal_id')
+            ->where('status', 'open')
+            ->latest('id');
+    }
+
     public function openShift(): HasOne
     {
         return $this->hasOne(PosShift::class, 'pos_terminal_id')

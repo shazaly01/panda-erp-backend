@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace App\Modules\Inventory\Services;
 
+use App\Enums\DocumentType;
+use App\Models\Document;
+use App\Models\User;
 use App\Modules\Inventory\Enums\StockSerialStatus;
 use App\Modules\Inventory\Models\Bom;
 use App\Modules\Inventory\Models\Category;
@@ -13,18 +16,24 @@ use App\Modules\Inventory\Models\ProductPrice;
 use App\Modules\Inventory\Models\ProductStock;
 use App\Modules\Inventory\Models\ProductUnit;
 use App\Modules\Inventory\Models\StockSerial;
+use App\Services\DocumentService;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Collection as SupportCollection;
 use Illuminate\Support\Facades\DB;
 
 class ProductService
 {
+    public function __construct(
+        protected DocumentService $documentService
+    ) {}
+
     /**
-     * إنشاء صنف جديد مع الوحدات والأسعار والباركودات وقواعد إعادة الطلب ومكونات التجميع الافتراضية
+     * إنشاء صنف جديد مع الوحدات والأسعار والباركودات وقواعد إعادة الطلب ومكونات التجميع والصورة
      */
-    public function createProduct(array $data): Product
+    public function createProduct(array $data, ?UploadedFile $image = null, ?int $userId = null): Product
     {
-        return DB::transaction(function () use ($data): Product {
+        return DB::transaction(function () use ($data, $image, $userId): Product {
             $type = $data['type'];
 
             $product = Product::create([
@@ -59,8 +68,13 @@ class ProductService
                 $this->syncDefaultBom($product, $data['bom_items']);
             }
 
+            $imageFile = $image ?? ($data['image'] ?? null);
+            $actorId = $userId ?? (isset($data['user_id']) ? (int) $data['user_id'] : null);
+            $this->syncProductImage($product, $imageFile, false, $actorId);
+
             return $product->load([
                 'category',
+                'image',
                 'units.unit',
                 'units.prices.priceList',
                 'units.barcodes',
@@ -72,11 +86,15 @@ class ProductService
     }
 
     /**
-     * تحديث صنف قائم مع مزامنة ذكية للوحدات والأسعار ومكونات التجميع لتفادي كسر القيود الأجنبية
+     * تحديث صنف قائم مع مزامنة ذكية للوحدات والأسعار ومكونات التجميع والصورة
      */
-    public function updateProduct(Product $product, array $data): Product
-    {
-        return DB::transaction(function () use ($product, $data): Product {
+    public function updateProduct(
+        Product $product,
+        array $data,
+        ?UploadedFile $image = null,
+        ?int $userId = null
+    ): Product {
+        return DB::transaction(function () use ($product, $data, $image, $userId): Product {
             // 1. تحديث بيانات الصنف الأساسية مع السماح بتفريغ الحقول الاختيارية إلى null
             $product->update([
                 'category_id' => array_key_exists('category_id', $data) ? $data['category_id'] : $product->category_id,
@@ -123,8 +141,15 @@ class ProductService
                 $product->boms()->where('is_default', true)->update(['is_active' => false]);
             }
 
+            // 5. مزامنة صورة الصنف (استبدال أو حذف نهائي من القرص عند الطلب)
+            $imageFile = $image ?? ($data['image'] ?? null);
+            $removeImage = (bool) ($data['remove_image'] ?? false);
+            $actorId = $userId ?? (isset($data['user_id']) ? (int) $data['user_id'] : null);
+            $this->syncProductImage($product, $imageFile, $removeImage, $actorId);
+
             return $product->fresh([
                 'category',
+                'image',
                 'units.unit',
                 'units.prices.priceList',
                 'units.barcodes',
@@ -136,14 +161,69 @@ class ProductService
     }
 
     /**
-     * حذف صنف محدد مع علاقاته الفرعية
+     * حذف صنف محدد مع علاقاته الفرعية وصورته المؤرشفة
      */
     public function deleteProduct(Product $product): void
     {
         DB::transaction(function () use ($product): void {
+            $this->deleteProductDocuments($product);
             $this->forceDeleteProductRelations($product);
             $product->delete();
         });
+    }
+
+    /**
+     * مزامنة صورة الصنف مع محرك الأرشفة المركزي (رفع جديد أو حذف القديم من القرص)
+     */
+    protected function syncProductImage(
+        Product $product,
+        ?UploadedFile $image,
+        bool $removeImage = false,
+        ?int $userId = null
+    ): void {
+        if (! ($image instanceof UploadedFile) && ! $removeImage) {
+            return;
+        }
+
+        $existingImages = Document::withTrashed()
+            ->where('documentable_type', Product::class)
+            ->where('documentable_id', $product->id)
+            ->where('document_type', DocumentType::PRODUCT_IMAGE->value)
+            ->get();
+
+        foreach ($existingImages as $existingImage) {
+            $this->documentService->forceDeleteDocument($existingImage);
+        }
+
+        if ($image instanceof UploadedFile) {
+            $resolvedUserId = $userId
+                ?? (auth()->id() ? (int) auth()->id() : null)
+                ?? (int) User::query()->value('id');
+
+            $this->documentService->uploadDocument(
+                $image,
+                $product->name,
+                DocumentType::PRODUCT_IMAGE,
+                'product',
+                (int) $product->id,
+                $resolvedUserId
+            );
+        }
+    }
+
+    /**
+     * الحذف النهائي لكافة الصور والمستندات المرتبطة بالصنف عند حذفه
+     */
+    protected function deleteProductDocuments(Product $product): void
+    {
+        $documents = Document::withTrashed()
+            ->where('documentable_type', Product::class)
+            ->where('documentable_id', $product->id)
+            ->get();
+
+        foreach ($documents as $document) {
+            $this->documentService->forceDeleteDocument($document);
+        }
     }
 
     /**
@@ -424,6 +504,7 @@ class ProductService
             })
             ->with([
                 'category',
+                'image',
                 'units.unit',
                 'units.barcodes',
             ])
@@ -485,6 +566,7 @@ class ProductService
             ->where('serial_number', $cleanSearch)
             ->with([
                 'product.category',
+                'product.image',
                 'product.units.unit',
                 'product.units.barcodes',
                 'warehouse',
@@ -523,6 +605,7 @@ class ProductService
             ->where('barcode', $cleanSearch)
             ->with([
                 'product.category',
+                'product.image',
                 'product.units.unit',
                 'product.units.barcodes',
                 'productUnit.unit',
@@ -581,6 +664,7 @@ class ProductService
             })
             ->with([
                 'category',
+                'image',
                 'units.unit',
                 'units.barcodes',
             ])
@@ -643,19 +727,6 @@ class ProductService
 
     /**
      * إلحاق كميات واضحة بالأصناف دون حفظها في قاعدة البيانات.
-     *
-     * available_quantity يبقى الرصيد المتاح بوحدة الصنف الأساسية، كما كان.
-     * للأصناف by_weight_serial فقط:
-     * gas_stock_kg: رصيد دفتر المخزون قبل طرح المحجوز.
-     * gas_reserved_kg: المحجوز من دفتر المخزون.
-     * gas_available_kg: رصيد دفتر المخزون بعد طرح المحجوز.
-     * cylinders_count / cylinders_by_status: عدد سجلات الأسطوانات بالمواقع الداخلية.
-     *
-     * quantity_warehouse_id يحدد المخزن، أو يكون null عند جمع المخازن كلها.
-     * هذه البيانات ليست جرداً فعلياً ولا إثباتاً لملكية الأسطوانات أو رصيد المورد.
-     * يمكن إعادة استخدام الدالة لاحقاً لقائمة الأصناف دون تكرار منطق الكميات.
-     * تقبل مجموعة نماذج الأصناف العامة أو Eloquent؛ فهذا هو نوع getCollection
-     * المعلن في Paginator، ولا نستخدم هنا دوال خاصة بمجموعة Eloquent.
      */
     public function enrichInventoryQuantities(SupportCollection $products, ?int $warehouseId = null): SupportCollection
     {
@@ -669,8 +740,6 @@ class ProductService
             $stockQuery->where('warehouse_id', $warehouseId);
         }
 
-        // نفس تعبير الرصيد المتاح القديم، مع إظهار الإجمالي والمحجوز بشكل مستقل.
-        // لا نخفي الأرصدة السالبة القديمة بتحويلها إلى صفر.
         $stocks = $stockQuery->groupBy('product_id')
             ->selectRaw('product_id, COALESCE(SUM(quantity), 0) as stock_qty, COALESCE(SUM(reserved_quantity), 0) as reserved_qty, COALESCE(SUM(quantity - reserved_quantity), 0) as available_qty')
             ->get()
@@ -691,7 +760,6 @@ class ProductService
                 $product->cylinders_by_status = $counts;
                 $product->cylinders_count = array_sum($counts);
             } else {
-                // null تعني أن حقول الغاز والأسطوانات لا تنطبق على هذا الصنف.
                 $product->gas_stock_kg = null;
                 $product->gas_reserved_kg = null;
                 $product->gas_available_kg = null;
@@ -705,8 +773,6 @@ class ProductService
 
     /**
      * عد الأسطوانات من السجلات الفعلية، لا من أوزان الغاز أو عدد سطور المستندات.
-     * لا نعد WITH_VENDOR أو REPLACED أو SCRAPPED، حتى لو حمل سجل قديم مخزناً.
-     * لا نعد سجلاً محذوفاً منطقياً أو سجلاً بلا مخزن مرتبط.
      */
     protected function buildCylinderCounts(SupportCollection $products, ?int $warehouseId): array
     {
@@ -733,7 +799,6 @@ class ProductService
             $countsByProduct[$productId] = $emptyCounts;
         }
 
-        // استعلام مجمع لجميع أصناف الغاز في النتائج، بدلاً من استعلام لكل صنف.
         $serialQuery = StockSerial::query()
             ->whereIn('product_id', $weightProductIds)
             ->whereNotNull('warehouse_id')

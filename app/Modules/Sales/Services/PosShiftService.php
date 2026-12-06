@@ -44,7 +44,8 @@ class PosShiftService
                 $builder->where('shift_number', 'like', "%{$search}%")
                     ->orWhere('notes', 'like', "%{$search}%")
                     ->orWhereHas('user', function (Builder $userQuery) use ($search): void {
-                        $userQuery->where('name', 'like', "%{$search}%");
+                        $userQuery->where('name', 'like', "%{$search}%")
+                            ->orWhere('full_name', 'like', "%{$search}%");
                     })
                     ->orWhereHas('terminal', function (Builder $terminalQuery) use ($search): void {
                         $terminalQuery->where('name', 'like', "%{$search}%")
@@ -123,12 +124,17 @@ class PosShiftService
                 throw new RuntimeException('لديك بالفعل وردية مفتوحة حالياً، يجب إغلاقها أولاً قبل فتح وردية جديدة.');
             }
 
+            $user = User::find($userId);
             $terminal = null;
             $branchId = isset($data['branch_id']) ? (int) $data['branch_id'] : null;
             $warehouseId = ! empty($data['warehouse_id']) ? (int) $data['warehouse_id'] : null;
 
-            if (! empty($data['pos_terminal_id'])) {
-                $terminal = PosTerminal::lockForUpdate()->find((int) $data['pos_terminal_id']);
+            $terminalId = ! empty($data['pos_terminal_id'])
+                ? (int) $data['pos_terminal_id']
+                : ($user?->default_pos_terminal_id ? (int) $user->default_pos_terminal_id : null);
+
+            if ($terminalId !== null && $terminalId > 0) {
+                $terminal = PosTerminal::find($terminalId);
 
                 if (! $terminal) {
                     throw new RuntimeException('نقطة البيع المحددة غير موجودة بالنظام.');
@@ -138,23 +144,14 @@ class PosShiftService
                     throw new RuntimeException('نقطة البيع المحددة موقوفة حالياً ولا يمكن فتح وردية عليها.');
                 }
 
-                $user = User::find($userId);
                 $isSuperAdmin = $user && $user->hasRole('Super Admin');
 
                 if (! $isSuperAdmin && ! $terminal->isUserAllowed($userId)) {
                     throw new RuntimeException('ليس لديك صلاحية لفتح وردية على نقطة البيع المحددة.');
                 }
 
-                $terminalOccupied = PosShift::where('pos_terminal_id', $terminal->id)
-                    ->where('status', 'open')
-                    ->lockForUpdate()
-                    ->exists();
-
-                if ($terminalOccupied) {
-                    throw new RuntimeException('توجد وردية مفتوحة حالياً على نقطة البيع هذه، يجب إغلاقها أولاً قبل فتح وردية جديدة عليها.');
-                }
-
-                // توريث المستودع والفرع من نقطة البيع لضمان عدم تداخل المخازن بين الأنشطة
+                // السماح بتعدد الكاشيرات والورديات المتزامنة على نفس نقطة البيع دون قفل النقطة على مستخدم واحد
+                // توريث المستودع والفرع من نقطة البيع لضمان عزل الأنشطة والمخازن
                 $warehouseId = (int) $terminal->warehouse_id;
                 $branchId = $terminal->branch_id !== null ? (int) $terminal->branch_id : $branchId;
             }

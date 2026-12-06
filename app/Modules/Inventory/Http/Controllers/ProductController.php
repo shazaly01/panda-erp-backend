@@ -85,6 +85,7 @@ class ProductController extends Controller
         $query = Product::query()
             ->with([
                 'category',
+                'image',
                 'units.unit',
                 'units.prices.priceList',
                 'units.barcodes',
@@ -92,7 +93,6 @@ class ProductController extends Controller
             ]);
 
         $warehouseId = $request->input('store_id') ?? $request->input('warehouse_id');
-        // نحافظ على نطاق تجميع الرصيد القديم، ونمرر معرفاً عددياً للخدمة.
         $quantityWarehouseId = $warehouseId ? (int) $warehouseId : null;
 
         if ($warehouseId) {
@@ -142,12 +142,10 @@ class ProductController extends Controller
 
         if ($request->boolean('all')) {
             $products = $query->latest('id')->get();
-            // تجهيز الكميات لجميع الأصناف التي أعادتها القائمة الحالية فقط.
             $products = $this->productService->enrichInventoryQuantities($products, $quantityWarehouseId);
         } else {
             $perPage = (int) $request->input('per_page', 15);
             $products = $query->latest('id')->paginate($perPage);
-            // نثري أصناف الصفحة فقط ونحتفظ بكائن الترقيم وروابطه وإجمالياته.
             $products->setCollection(
                 $this->productService->enrichInventoryQuantities(
                     $products->getCollection(),
@@ -164,7 +162,11 @@ class ProductController extends Controller
      */
     public function store(StoreProductRequest $request): JsonResponse
     {
-        $product = $this->productService->createProduct($request->validated());
+        $product = $this->productService->createProduct(
+            $request->validated(),
+            $request->file('image'),
+            (int) $request->user()->id
+        );
 
         return response()->json([
             'message' => 'تم إنشاء الصنف بنجاح',
@@ -173,7 +175,7 @@ class ProductController extends Controller
     }
 
     /**
-     * عرض تفاصيل صنف محدد مع وحداته وأسعاره ومكونات التجميع الافتراضية
+     * عرض تفاصيل صنف محدد مع وحداته وأسعاره ومكونات التجميع الافتراضية وصورته
      */
     public function show(Product $product): ProductResource
     {
@@ -181,6 +183,7 @@ class ProductController extends Controller
 
         $product->load([
             'category',
+            'image',
             'units.unit',
             'units.prices.priceList',
             'units.barcodes',
@@ -197,7 +200,12 @@ class ProductController extends Controller
      */
     public function update(UpdateProductRequest $request, Product $product): JsonResponse
     {
-        $updatedProduct = $this->productService->updateProduct($product, $request->validated());
+        $updatedProduct = $this->productService->updateProduct(
+            $product,
+            $request->validated(),
+            $request->file('image'),
+            (int) $request->user()->id
+        );
 
         return response()->json([
             'message' => 'تم تحديث الصنف بنجاح',

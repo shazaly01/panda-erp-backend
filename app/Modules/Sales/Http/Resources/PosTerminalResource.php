@@ -58,12 +58,32 @@ class PosTerminalResource extends JsonResource
             'settings' => $this->settings,
             'effective_settings' => $this->getEffectiveSettings(),
             'is_active' => (bool) $this->is_active,
-            'is_occupied' => $this->whenLoaded('openShift', fn () => $this->openShift !== null),
+            'is_occupied' => $this->when(
+                $this->relationLoaded('openShifts') || $this->relationLoaded('openShift'),
+                fn () => $this->relationLoaded('openShifts')
+                    ? $this->openShifts->isNotEmpty()
+                    : $this->openShift !== null
+            ),
+            'open_shifts_count' => $this->when(
+                $this->relationLoaded('openShifts') || $this->open_shifts_count !== null,
+                fn () => $this->relationLoaded('openShifts')
+                    ? $this->openShifts->count()
+                    : (int) $this->open_shifts_count
+            ),
+            'open_shifts' => $this->whenLoaded('openShifts', fn () => $this->openShifts->map(
+                static fn ($shift): array => [
+                    'id' => $shift->id,
+                    'shift_number' => $shift->shift_number,
+                    'user_id' => $shift->user_id,
+                    'user_name' => $shift->user?->full_name ?? $shift->user?->name ?? $shift->user?->username,
+                    'opened_at' => $shift->opened_at?->toIso8601String(),
+                ]
+            )->values()->all()),
             'open_shift' => $this->whenLoaded('openShift', fn () => $this->openShift ? [
                 'id' => $this->openShift->id,
                 'shift_number' => $this->openShift->shift_number,
                 'user_id' => $this->openShift->user_id,
-                'user_name' => $this->openShift->user?->name,
+                'user_name' => $this->openShift->user?->full_name ?? $this->openShift->user?->name ?? $this->openShift->user?->username,
                 'opened_at' => $this->openShift->opened_at?->toIso8601String(),
             ] : null),
             'shifts_count' => $this->whenCounted('shifts'),
