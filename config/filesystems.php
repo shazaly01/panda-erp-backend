@@ -46,9 +46,17 @@ return [
             'throw' => false,
             'report' => false,
         ],
+
         'private' => [
             'driver' => 'local',
             'root' => storage_path('app/private'),
+            'visibility' => 'private',
+            'throw' => true,
+        ],
+
+        'backups' => [
+            'driver' => 'local',
+            'root' => storage_path('app/backups'),
             'visibility' => 'private',
             'throw' => true,
         ],

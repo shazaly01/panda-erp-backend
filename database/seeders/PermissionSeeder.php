@@ -45,8 +45,9 @@ class PermissionSeeder extends Seeder
             'backup' => [
                 'view' => 'عرض',
                 'create' => 'إضافة',
-                'delete' => 'حذف',
-                'download' => 'تحميل'
+                'download' => 'تحميل',
+                'restore' => 'استعادة',
+                'delete' => 'حذف'
             ],
             'grant_request' => [
                 'view' => 'عرض',
@@ -92,8 +93,9 @@ class PermissionSeeder extends Seeder
         $dataEntryRole = Role::updateOrCreate(
             ['name' => 'Data Entry', 'guard_name' => $guardName]
         );
-        // إعطاء دور "مدخل بيانات" صلاحيات العرض والإنشاء والتحديث والطباعة
+        // إعطاء دور "مدخل بيانات" صلاحيات العرض والإنشاء والتحديث والطباعة باستثناء النسخ الاحتياطي
         $dataEntryPermissions = Permission::where('guard_name', $guardName)
+            ->where('group_name', '!=', 'backup')
             ->whereIn('action_name', ['view', 'create', 'update', 'print'])
             ->get();
         $dataEntryRole->syncPermissions($dataEntryPermissions);
@@ -102,11 +104,15 @@ class PermissionSeeder extends Seeder
         $auditorRole = Role::updateOrCreate(
             ['name' => 'Auditor', 'guard_name' => $guardName]
         );
-        // إعطاء دور "مراجع" صلاحيات العرض والطباعة فقط، باستثناء لوحة التحكم
+        // إعطاء دور "مراجع" صلاحيات العرض والطباعة فقط، باستثناء لوحة التحكم والنسخ الاحتياطي
         $auditorPermissions = Permission::where('guard_name', $guardName)
+            ->where('group_name', '!=', 'backup')
             ->whereIn('action_name', ['view', 'print'])
             ->where('name', '!=', 'dashboard.view')
             ->get();
         $auditorRole->syncPermissions($auditorPermissions);
+
+        // تفريغ كاش الصلاحيات بعد تحديث الأدوار
+        app()[PermissionRegistrar::class]->forgetCachedPermissions();
     }
 }

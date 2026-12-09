@@ -17,7 +17,7 @@ class StoreMedicalCenterRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'code'         => ['required', 'string', 'max:30', Rule::unique('clinic_centers', 'code')->whereNull('deleted_at')],
+            'code'         => ['required', 'string', 'max:30', Rule::unique('clinic_centers', 'code')],
             'name'         => ['required', 'string', 'max:150'],
             'english_name' => ['nullable', 'string', 'max:150'],
             'type'         => ['nullable', 'string', Rule::in(['clinic', 'medical_center', 'hospital', 'polyclinic'])],

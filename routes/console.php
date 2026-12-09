@@ -6,12 +6,11 @@ use Illuminate\Support\Facades\Schedule;
 
 /*
 |--------------------------------------------------------------------------
-| Console Routes
+| Console Routes & Task Scheduling
 |--------------------------------------------------------------------------
 |
-| This file is where you may define all of your Closure based console
-| commands. Each Closure is bound to a command instance allowing a
-| simple approach to interacting with each command's IO methods.
+| هذا الملف مسؤول عن تسجيل أوامر Artisan التفاعلية وجدولة كافة المهام
+| التلقائية التي تعمل في خلفية النظام عبر Cron.
 |
 */
 
@@ -19,6 +18,22 @@ Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote')->hourly();
 
-// 🔥 جدولة أمر تسجيل الحضور التلقائي الخاص بمديول الموارد البشرية
-// سيعمل يومياً الساعة 11:30 مساءً بتوقيت السيرفر
+// جدولة أمر تسجيل الحضور التلقائي الخاص بمديول الموارد البشرية
+// يعمل يومياً الساعة 11:30 مساءً بتوقيت السيرفر
 Schedule::command('hr:record-auto-attendance')->dailyAt('23:30');
+
+// جدولة أمر النسخ الاحتياطي التلقائي مع توزيع حتمي للدقيقة حسب اسم قاعدة البيانات لمنع تصادم موارد السيرفر
+if (config('erp_backup.schedule.enabled', true)) {
+    $dbConnection = (string) config('database.default', 'mysql');
+    $dbName       = (string) config("database.connections.{$dbConnection}.database", config('app.name', 'erp'));
+    $backupMinute = abs(crc32($dbName)) % 60;
+    $everyHours   = max(1, min(23, (int) config('erp_backup.schedule.every_hours', 5)));
+    $timezone     = (string) config('erp_backup.timezone', config('app.timezone', 'UTC'));
+
+    Schedule::command('panda:auto-backup')
+        ->cron("{$backupMinute} */{$everyHours} * * *")
+        ->timezone($timezone)
+        ->withoutOverlapping(60)
+        ->runInBackground()
+        ->onOneServer();
+}

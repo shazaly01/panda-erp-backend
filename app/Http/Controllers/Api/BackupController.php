@@ -1,123 +1,217 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
-use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Artisan;
-use Illuminate\Support\Facades\Storage;
-use Illuminate\Support\Facades\Response;
-use Symfony\Component\HttpFoundation\StreamedResponse;
+use App\Http\Requests\Backup\BackupFileRequest;
+use App\Http\Requests\Backup\UploadRestoreBackupRequest;
+use App\Services\BackupService;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Facades\Log;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use Throwable;
 
 class BackupController extends Controller
 {
-    /**
-     * عرض قائمة النسخ الاحتياطية الموجودة.
-     */
-    public function index()
-    {
-        // اسم المجلد الذي حددناه في config/backup.php (عادة هو اسم التطبيق)
-        // تأكد أن هذا يطابق الاسم في 'name' داخل config/backup.php
-        // إذا لم تكن متأكداً، افتح storage/app وانظر اسم المجلد
-        $backupName = config('backup.backup.name');
-
-        // التحقق من وجود المجلد
-        if (!Storage::disk('local')->exists($backupName)) {
-            return response()->json(['data' => []]);
-        }
-
-        $files = Storage::disk('local')->files($backupName);
-        $backups = [];
-
-        foreach ($files as $file) {
-            // نأخذ فقط ملفات zip
-            if (substr($file, -4) == '.zip') {
-                $backups[] = [
-                    'path' => $file,
-                    'name' => basename($file),
-                    'size' => $this->formatSize(Storage::disk('local')->size($file)),
-                    'date' => date('Y-m-d H:i:s', Storage::disk('local')->lastModified($file)),
-                    // رابط التحميل (سننشئ هذا المسار لاحقاً)
-                    // ملاحظة: التحميل سيتم عبر دالة download وليس رابط مباشر للأمان
-                ];
-            }
-        }
-
-        // ترتيب التنازلي (الأحدث أولاً)
-        $backups = array_reverse($backups);
-
-        return response()->json(['data' => $backups]);
+    public function __construct(
+        protected BackupService $backupService
+    ) {
     }
 
     /**
-     * إنشاء نسخة احتياطية جديدة.
+     * جلب قائمة كافة ملفات النسخ الاحتياطي الخاصة بقاعدة البيانات الحالية
+     * GET /api/backups
+     * الصلاحية: backup.view
      */
-    public function store()
+    public function index(): JsonResponse
     {
         try {
-            // تشغيل الأمر في الخلفية
-            // ملاحظة: --only-db لنسخ القاعدة فقط (أسرع) إذا أردت،
-            // لكن هنا سنشغل الباكب الكامل كما ضبطناه
-            Artisan::call('backup:run');
-
-            // نأخذ مخرجات الأمر للتأكد (اختياري)
-            $output = Artisan::output();
+            $backups = $this->backupService->getBackupsList();
 
             return response()->json([
-                'message' => 'تم إنشاء النسخة الاحتياطية بنجاح.',
-                'output' => $output
+                'success' => true,
+                'data'    => $backups,
             ]);
-        } catch (\Exception $e) {
+        } catch (Throwable $e) {
+            Log::error('فشل جلب قائمة النسخ الاحتياطية: ' . $e->getMessage());
+
             return response()->json([
-                'message' => 'فشل إنشاء النسخة الاحتياطية.',
-                'error' => $e->getMessage()
+                'success' => false,
+                'message' => 'حدث خطأ فني أثناء جلب قائمة النسخ الاحتياطية من السيرفر.',
             ], 500);
         }
     }
 
     /**
-     * تنزيل ملف النسخة الاحتياطية.
+     * إنشاء نسخة احتياطية جديدة يدوياً مع التدوير التلقائي
+     * POST /api/backups
+     * الصلاحية: backup.create
      */
-    public function download(Request $request)
+    public function store(): JsonResponse
     {
-        $fileName = $request->query('file_name');
-        $backupName = config('backup.backup.name');
-        $path = $backupName . '/' . $fileName;
+        try {
+            $backup = $this->backupService->generateBackup();
 
-        if (!Storage::disk('local')->exists($path)) {
-            return response()->json(['message' => 'الملف غير موجود.'], 404);
+            return response()->json([
+                'success' => true,
+                'message' => 'تم إنشاء النسخة الاحتياطية بنجاح وتدوير الملفات القديمة تلقائياً.',
+                'data'    => $backup,
+            ], 201);
+        } catch (Throwable $e) {
+            Log::error('فشل إنشاء نسخة احتياطية يدوية: ' . $e->getMessage());
+
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], $this->resolveErrorStatusCode($e));
         }
-
-        // استخدام دالة download الخاصة بـ Storage لإرسال الملف للمستخدم
-        return Storage::disk('local')->download($path);
     }
 
     /**
-     * حذف نسخة احتياطية.
+     * توليد رابط تحميل موقّع مؤقت وآمن (لا يتطلب تمرير التوكن في المتصفح)
+     * GET /api/backups/download-url?file_name=...
+     * الصلاحية: backup.download
      */
-    public function destroy(Request $request)
+    public function getDownloadUrl(BackupFileRequest $request): JsonResponse
     {
-        $fileName = $request->query('file_name');
-        $backupName = config('backup.backup.name');
-        $path = $backupName . '/' . $fileName;
+        try {
+            $fileName    = $request->safeFileName();
+            $downloadUrl = $this->backupService->generateDownloadUrl($fileName);
 
-        if (Storage::disk('local')->exists($path)) {
-            Storage::disk('local')->delete($path);
-            return response()->json(['message' => 'تم حذف النسخة بنجاح.']);
+            return response()->json([
+                'success' => true,
+                'data'    => [
+                    'file_name' => $fileName,
+                    'url'       => $downloadUrl,
+                ],
+            ]);
+        } catch (Throwable $e) {
+            Log::error('فشل توليد رابط تحميل النسخة الاحتياطية: ' . $e->getMessage());
+
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], $this->resolveErrorStatusCode($e));
         }
-
-        return response()->json(['message' => 'الملف غير موجود.'], 404);
     }
 
     /**
-     * دالة مساعدة لتنسيق الحجم.
+     * تحميل ملف النسخة الاحتياطية عبر الرابط الموقّع المؤقت
+     * GET /api/backups/download?file_name=...&expires=...&signature=...
+     * الحماية: signed:relative
      */
-    private function formatSize($bytes)
+    public function download(BackupFileRequest $request): BinaryFileResponse|JsonResponse
     {
-        $units = ['B', 'KB', 'MB', 'GB', 'TB'];
-        for ($i = 0; $bytes > 1024; $i++) {
-            $bytes /= 1024;
+        try {
+            $fileName = $request->safeFileName();
+            $filePath = $this->backupService->getDownloadFilePath($fileName);
+
+            return response()->download($filePath, $fileName, [
+                'Content-Type' => 'application/gzip',
+            ]);
+        } catch (Throwable $e) {
+            Log::error('فشل تحميل ملف النسخة الاحتياطية: ' . $e->getMessage());
+
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], $this->resolveErrorStatusCode($e));
         }
-        return round($bytes, 2) . ' ' . $units[$i];
+    }
+
+    /**
+     * استعادة قاعدة البيانات من ملف نسخة محفوظ على السيرفر مع حماية الطوارئ والتراجع التلقائي
+     * POST /api/backups/restore
+     * الصلاحية: backup.restore
+     */
+    public function restore(BackupFileRequest $request): JsonResponse
+    {
+        try {
+            $fileName = $request->safeFileName();
+            $result   = $this->backupService->restoreBackup($fileName);
+
+            return response()->json([
+                'success' => true,
+                'message' => $result['message'] ?? 'تمت استعادة قاعدة البيانات بنجاح تام.',
+                'data'    => $result,
+            ]);
+        } catch (Throwable $e) {
+            Log::error('فشلت عملية استعادة قاعدة البيانات: ' . $e->getMessage());
+
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], $this->resolveErrorStatusCode($e));
+        }
+    }
+
+    /**
+     * رفع ملف نسخة احتياطية خارجي (.sql.gz أو .sql) واستعادته مع حماية الطوارئ
+     * POST /api/backups/upload-restore
+     * الصلاحية: backup.restore
+     */
+    public function uploadRestore(UploadRestoreBackupRequest $request): JsonResponse
+    {
+        try {
+            $result = $this->backupService->restoreFromUpload($request->file('backup_file'));
+
+            return response()->json([
+                'success' => true,
+                'message' => $result['message'] ?? 'تم رفع واستعادة النسخة الاحتياطية بنجاح تام.',
+                'data'    => $result,
+            ]);
+        } catch (Throwable $e) {
+            Log::error('فشلت عملية رفع واستعادة النسخة الاحتياطية: ' . $e->getMessage());
+
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], $this->resolveErrorStatusCode($e));
+        }
+    }
+
+    /**
+     * حذف ملف نسخة احتياطية نهائياً من السيرفر
+     * DELETE /api/backups
+     * الصلاحية: backup.delete
+     */
+    public function destroy(BackupFileRequest $request): JsonResponse
+    {
+        try {
+            $fileName = $request->safeFileName();
+            $this->backupService->deleteBackup($fileName);
+
+            return response()->json([
+                'success' => true,
+                'message' => 'تم حذف ملف النسخة الاحتياطية من السيرفر بنجاح.',
+            ]);
+        } catch (Throwable $e) {
+            Log::error('فشل حذف ملف النسخة الاحتياطية: ' . $e->getMessage());
+
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], $this->resolveErrorStatusCode($e));
+        }
+    }
+
+    /**
+     * تحديد رمز حالة HTTP الأنسب لنوع الخطأ
+     */
+    protected function resolveErrorStatusCode(Throwable $e): int
+    {
+        $message = $e->getMessage();
+
+        if (str_contains($message, 'غير موجود')) {
+            return 404;
+        }
+
+        if (str_contains($message, 'قيد التنفيذ حالياً')) {
+            return 409;
+        }
+
+        return 500;
     }
 }

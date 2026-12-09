@@ -19,6 +19,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class PatientController extends Controller
 {
@@ -72,16 +73,30 @@ class PatientController extends Controller
         $data = $request->validated();
 
         $patient = DB::transaction(function () use ($data, $actor): Patient {
-            $data['file_number'] = $this->sequenceService->generateNumber('clinic_patient_file');
-
             if ($actor instanceof PatientAccount) {
+                $relationType = (string) ($data['relation_type'] ?? PatientRelationType::OTHER->value);
+
+                if ($relationType === PatientRelationType::SELF->value) {
+                    $hasSelfProfile = Patient::where('patient_account_id', $actor->id)
+                        ->where('relation_type', PatientRelationType::SELF->value)
+                        ->exists();
+
+                    if ($hasSelfProfile) {
+                        throw ValidationException::withMessages([
+                            'relation_type' => ['يوجد ملف شخصي أساسي (صاحب الحساب) مسجل مسبقاً لهذا الحساب.'],
+                        ]);
+                    }
+                }
+
                 $data['patient_account_id'] = $actor->id;
-                $data['relation_type'] = $data['relation_type'] ?? PatientRelationType::OTHER->value;
+                $data['relation_type'] = $relationType;
                 $data['created_by_user_id'] = null;
             } else {
                 $data['created_by_user_id'] = $actor?->id;
                 $data['relation_type'] = $data['relation_type'] ?? PatientRelationType::SELF->value;
             }
+
+            $data['file_number'] = $this->sequenceService->generateNumber('clinic_patient_file');
 
             return Patient::create($data);
         });
@@ -125,7 +140,38 @@ class PatientController extends Controller
     {
         $this->authorize('update', $patient);
 
-        $patient->update($request->validated());
+        $actor = $request->user();
+        $data = $request->validated();
+
+        if ($actor instanceof PatientAccount) {
+            unset($data['medical_alerts'], $data['chronic_diseases'], $data['notes']);
+
+            if (array_key_exists('relation_type', $data)) {
+                $newRelation = (string) $data['relation_type'];
+                $currentRelation = $patient->relation_type?->value;
+
+                if ($currentRelation === PatientRelationType::SELF->value && $newRelation !== PatientRelationType::SELF->value) {
+                    throw ValidationException::withMessages([
+                        'relation_type' => ['لا يمكن تغيير صلة القرابة للملف الأساسي لصاحب الحساب.'],
+                    ]);
+                }
+
+                if ($currentRelation !== PatientRelationType::SELF->value && $newRelation === PatientRelationType::SELF->value) {
+                    $hasSelfProfile = Patient::where('patient_account_id', $actor->id)
+                        ->where('id', '!=', $patient->id)
+                        ->where('relation_type', PatientRelationType::SELF->value)
+                        ->exists();
+
+                    if ($hasSelfProfile) {
+                        throw ValidationException::withMessages([
+                            'relation_type' => ['يوجد ملف شخصي أساسي (صاحب الحساب) مسجل مسبقاً لهذا الحساب.'],
+                        ]);
+                    }
+                }
+            }
+        }
+
+        $patient->update($data);
 
         return (new PatientResource($patient->fresh()))
             ->additional(['message' => 'تم تحديث بيانات ملف المريض بنجاح.']);
