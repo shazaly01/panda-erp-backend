@@ -107,6 +107,7 @@
 │   │   │   │   ├── 2026_09_06_135350_add_reference_to_voucher_details_table.php
 │   │   │   │   ├── 2026_10_04_161622_add_paper_ref_to_vouchers_table.php
 │   │   │   │   ├── 2026_10_04_181718_add_bank_ref_number_to_vouchers_table.php
+│   │   │   │   ├── 2026_11_21_102459_make_branch_id_nullable_in_vouchers_table.php
 │   │   │   ├── [DIR] Seeders
 │   │   │   │   ├── AccountMappingSeeder.php
 │   │   │   │   ├── AccountingPermissionsSeeder.php
@@ -128,6 +129,7 @@
 │   │   │   │   ├── AccountController.php
 │   │   │   │   ├── AccountMappingController.php
 │   │   │   │   ├── AccountPartySearchController.php
+│   │   │   │   ├── AccountingDashboardController.php
 │   │   │   │   ├── BankAccountController.php
 │   │   │   │   ├── BoxController.php
 │   │   │   │   ├── BudgetController.php
@@ -330,11 +332,20 @@
 │   │   │   │   ├── 2026_07_25_114345_add_tracking_code_to_employees_table.php
 │   │   │   │   ├── 2026_10_02_130433_add_overtime_source_to_hr_overtime_policies_table.php
 │   │   │   │   ├── 2026_10_02_231307_add_custom_calculation_fields_to_hr_overtime_policies_table.php
+│   │   │   │   ├── 2026_11_21_210113_add_employment_and_interview_fields_to_hr_internship_applications_table.php
+│   │   │   │   ├── 2026_11_21_210120_add_application_type_to_employees_table.php
+│   │   │   │   ├── 2026_11_22_074926_add_credit_account_mapping_key_to_salary_rules_table.php
+│   │   │   │   ├── 2026_11_22_161850_create_hr_violation_types_table.php
+│   │   │   │   ├── 2026_11_22_161903_create_hr_violation_escalation_rules_table.php
+│   │   │   │   ├── 2026_11_22_161915_create_hr_employee_disciplinary_actions_table.php
+│   │   │   │   ├── 2026_11_22_161924_add_disciplinary_action_id_to_hr_payroll_inputs_table.php
+│   │   │   │   ├── 2026_11_25_134244_add_disbursement_fields_to_payroll_tables.php
 │   │   │   ├── [DIR] Seeders
 │   │   │   │   ├── HRPermissionsSeeder.php
 │   │   │   │   ├── SalaryRulesSeeder.php
 │   │   │   │   ├── SalaryStructureSeeder.php
 │   │   │   │   ├── ShiftSeeder.php
+│   │   │   │   ├── ViolationTypeSeeder.php
 │   │   │   │   ├── WorkingScheduleSeeder.php
 │   │   ├── [DIR] Enums
 │   │   │   ├── DepartmentType.php
@@ -353,6 +364,8 @@
 │   │   │   │   ├── ContractController.php
 │   │   │   │   ├── DepartmentController.php
 │   │   │   │   ├── EmployeeController.php
+│   │   │   │   ├── EmployeeDisciplinaryActionController.php
+│   │   │   │   ├── HRDashboardController.php
 │   │   │   │   ├── InternetVoucherController.php
 │   │   │   │   ├── InternshipDashboardController.php
 │   │   │   │   ├── LeavePassController.php
@@ -374,6 +387,7 @@
 │   │   │   │   ├── SalaryStructureController.php
 │   │   │   │   ├── ShiftController.php
 │   │   │   │   ├── ShiftOverrideController.php
+│   │   │   │   ├── ViolationTypeController.php
 │   │   │   │   ├── VisitorController.php
 │   │   │   │   ├── WorkingScheduleController.php
 │   │   │   ├── [DIR] Requests
@@ -386,12 +400,18 @@
 │   │   │   │   ├── [DIR] Department
 │   │   │   │   │   ├── StoreDepartmentRequest.php
 │   │   │   │   │   ├── UpdateDepartmentRequest.php
+│   │   │   │   ├── [DIR] Disciplinary
+│   │   │   │   │   ├── CancelDisciplinaryActionRequest.php
+│   │   │   │   │   ├── StoreDisciplinaryActionRequest.php
+│   │   │   │   │   ├── ViolationTypeRequest.php
 │   │   │   │   ├── [DIR] Employee
 │   │   │   │   │   ├── ApproveInternApplicationRequest.php
 │   │   │   │   │   ├── CheckApplicationTrackingRequest.php
 │   │   │   │   │   ├── ConvertInternToFullTimeRequest.php
 │   │   │   │   │   ├── RejectInternApplicationRequest.php
+│   │   │   │   │   ├── ScheduleInterviewRequest.php
 │   │   │   │   │   ├── StoreEmployeeRequest.php
+│   │   │   │   │   ├── StoreManualApplicationRequest.php
 │   │   │   │   │   ├── StorePublicApplicationRequest.php
 │   │   │   │   │   ├── UpdateEmployeeRequest.php
 │   │   │   │   │   ├── UpdatePublicApplicationRequest.php
@@ -421,8 +441,10 @@
 │   │   │   │   │   ├── UpdatePayPeriodRequest.php
 │   │   │   │   ├── [DIR] Payroll
 │   │   │   │   │   ├── GetEligibleEmployeesRequest.php
+│   │   │   │   │   ├── PayrollSummaryRequest.php
 │   │   │   │   │   ├── PostPayrollBatchRequest.php
 │   │   │   │   │   ├── PreviewPayrollRequest.php
+│   │   │   │   │   ├── RollbackPayrollBatchRequest.php
 │   │   │   │   │   ├── StorePayrollInputRequest.php
 │   │   │   │   │   ├── UpdatePayrollInputRequest.php
 │   │   │   │   ├── [DIR] Position
@@ -450,8 +472,8 @@
 │   │   │   │   ├── ContractResource.php
 │   │   │   │   ├── DepartmentResource.php
 │   │   │   │   ├── EligiblePayrollEmployeeResource.php
+│   │   │   │   ├── EmployeeDisciplinaryActionResource.php
 │   │   │   │   ├── EmployeeResource.php
-│   │   │   │   ├── EmployeeShiftResource.php
 │   │   │   │   ├── InternetVoucherResource.php
 │   │   │   │   ├── InternshipApplicationResource.php
 │   │   │   │   ├── LeavePassResource.php
@@ -468,6 +490,7 @@
 │   │   │   │   ├── SalaryStructureResource.php
 │   │   │   │   ├── ShiftOverrideResource.php
 │   │   │   │   ├── ShiftResource.php
+│   │   │   │   ├── ViolationTypeResource.php
 │   │   │   │   ├── VisitorResource.php
 │   │   │   │   ├── WorkingScheduleLineResource.php
 │   │   │   │   ├── WorkingScheduleResource.php
@@ -480,7 +503,7 @@
 │   │   │   ├── Department.php
 │   │   │   ├── Employee.php
 │   │   │   ├── EmployeeBankAccount.php
-│   │   │   ├── EmployeeShift.php
+│   │   │   ├── EmployeeDisciplinaryAction.php
 │   │   │   ├── HrLeavePass.php
 │   │   │   ├── InternetVoucher.php
 │   │   │   ├── InternshipApplication.php
@@ -496,11 +519,12 @@
 │   │   │   ├── PayrollInput.php
 │   │   │   ├── Payslip.php
 │   │   │   ├── Position.php
-│   │   │   ├── PublicHoliday.php
 │   │   │   ├── SalaryRule.php
 │   │   │   ├── SalaryStructure.php
 │   │   │   ├── Shift.php
 │   │   │   ├── ShiftOverride.php
+│   │   │   ├── ViolationEscalationRule.php
+│   │   │   ├── ViolationType.php
 │   │   │   ├── Visitor.php
 │   │   │   ├── WorkingSchedule.php
 │   │   │   ├── WorkingScheduleLine.php
@@ -509,6 +533,7 @@
 │   │   │   ├── CalendarExceptionPolicy.php
 │   │   │   ├── ContractPolicy.php
 │   │   │   ├── DepartmentPolicy.php
+│   │   │   ├── EmployeeDisciplinaryActionPolicy.php
 │   │   │   ├── EmployeePolicy.php
 │   │   │   ├── HrLeavePassPolicy.php
 │   │   │   ├── InternetVoucherPolicy.php
@@ -525,12 +550,14 @@
 │   │   │   ├── SalaryStructurePolicy.php
 │   │   │   ├── ShiftOverridePolicy.php
 │   │   │   ├── ShiftPolicy.php
+│   │   │   ├── ViolationTypePolicy.php
 │   │   │   ├── VisitorPolicy.php
 │   │   │   ├── WorkingSchedulePolicy.php
 │   │   ├── [DIR] Routes
 │   │   │   ├── api.php
 │   │   ├── [DIR] Services
 │   │   │   ├── AttendanceService.php
+│   │   │   ├── DisciplinaryEngineService.php
 │   │   │   ├── InternetVoucherService.php
 │   │   │   ├── InternshipService.php
 │   │   │   ├── LeaveService.php
@@ -580,6 +607,9 @@
 │   │   │   │   ├── 2026_10_20_163215_add_previous_status_to_inventory_document_serials_table.php
 │   │   │   │   ├── 2026_10_31_102226_add_operating_and_requisition_to_inventory_tables.php
 │   │   │   │   ├── 2026_11_12_120655_add_min_allowed_price_to_inventory_product_units_table.php
+│   │   │   │   ├── 2026_11_27_131911_add_sale_purchase_flags_to_inventory_products_table.php
+│   │   │   │   ├── 2026_12_01_110053_add_profit_margin_to_inventory_product_prices_table.php
+│   │   │   │   ├── 2026_12_03_121646_make_symbol_nullable_in_inventory_units_table.php
 │   │   │   ├── [DIR] Seeders
 │   │   │   │   ├── InventoryPermissionsSeeder.php
 │   │   ├── [DIR] Enums
@@ -589,6 +619,7 @@
 │   │   │   │   ├── AdjustmentController.php
 │   │   │   │   ├── CategoryController.php
 │   │   │   │   ├── GasLeakageController.php
+│   │   │   │   ├── InventoryDashboardController.php
 │   │   │   │   ├── InventoryReportController.php
 │   │   │   │   ├── PriceListController.php
 │   │   │   │   ├── ProductController.php
@@ -754,6 +785,7 @@
 │   │   │   │   ├── PurchaseReceiptController.php
 │   │   │   │   ├── PurchaseRequisitionController.php
 │   │   │   │   ├── PurchaseReturnController.php
+│   │   │   │   ├── PurchasingDashboardController.php
 │   │   │   │   ├── SupplierPendingSerialController.php
 │   │   │   ├── [DIR] Requests
 │   │   │   │   ├── [DIR] Bills
@@ -831,11 +863,15 @@
 │   │   │   │   ├── 2026_10_10_173621_create_sales_return_items_table.php
 │   │   │   │   ├── 2026_10_10_184019_create_sales_return_payments_table.php
 │   │   │   │   ├── 2026_11_12_120622_add_uuid_and_customer_name_text_to_sales_invoices_table.php
+│   │   │   │   ├── 2026_11_27_172125_create_pos_terminals_table.php
+│   │   │   │   ├── 2026_11_27_172133_add_pos_terminal_id_to_pos_shifts_table.php
 │   │   │   ├── [DIR] Seeders
 │   │   │   │   ├── SalesPermissionsSeeder.php
 │   │   ├── [DIR] Http
 │   │   │   ├── [DIR] Controllers
 │   │   │   │   ├── PosShiftController.php
+│   │   │   │   ├── PosTerminalController.php
+│   │   │   │   ├── SalesDashboardController.php
 │   │   │   │   ├── SalesInvoiceController.php
 │   │   │   │   ├── SalesInvoicePaymentController.php
 │   │   │   │   ├── SalesReturnController.php
@@ -855,8 +891,12 @@
 │   │   │   │   ├── [DIR] Shift
 │   │   │   │   │   ├── ClosePosShiftRequest.php
 │   │   │   │   │   ├── StorePosShiftRequest.php
+│   │   │   │   ├── [DIR] Terminal
+│   │   │   │   │   ├── StorePosTerminalRequest.php
+│   │   │   │   │   ├── UpdatePosTerminalRequest.php
 │   │   │   ├── [DIR] Resources
 │   │   │   │   ├── PosShiftResource.php
+│   │   │   │   ├── PosTerminalResource.php
 │   │   │   │   ├── SalesInvoiceItemResource.php
 │   │   │   │   ├── SalesInvoicePaymentResource.php
 │   │   │   │   ├── SalesInvoiceResource.php
@@ -865,6 +905,7 @@
 │   │   │   │   ├── SalesReturnResource.php
 │   │   ├── [DIR] Models
 │   │   │   ├── PosShift.php
+│   │   │   ├── PosTerminal.php
 │   │   │   ├── SalesInvoice.php
 │   │   │   ├── SalesInvoiceItem.php
 │   │   │   ├── SalesInvoicePayment.php
@@ -873,6 +914,7 @@
 │   │   │   ├── SalesReturnPayment.php
 │   │   ├── [DIR] Policies
 │   │   │   ├── PosShiftPolicy.php
+│   │   │   ├── PosTerminalPolicy.php
 │   │   │   ├── SalesInvoicePaymentPolicy.php
 │   │   │   ├── SalesInvoicePolicy.php
 │   │   │   ├── SalesReturnPaymentPolicy.php
@@ -947,6 +989,7 @@
 │   ├── 2026_08_23_160055_create_grant_requests_table.php
 │   ├── 2026_08_23_160057_create_grant_request_items_table.php
 │   ├── 2026_11_12_120546_add_pos_defaults_and_stock_control_to_users_table.php
+│   ├── 2026_12_02_163408_add_default_pos_terminal_id_to_users_table.php
 ├── [DIR] seeders
 │   ├── CoreConfigurationSeeder.php
 │   ├── DatabaseSeeder.php

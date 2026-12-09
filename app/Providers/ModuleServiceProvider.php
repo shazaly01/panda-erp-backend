@@ -4,22 +4,26 @@ declare(strict_types=1);
 
 namespace App\Providers;
 
-use Illuminate\Support\ServiceProvider;
-use Illuminate\Support\Facades\File;
-use Illuminate\Support\Facades\Route;
-use Illuminate\Support\Facades\Gate;
-use Illuminate\Database\Eloquent\Relations\Relation;
-
-// استدعاء أمر الكونسول الخاص بتسجيل الحضور التلقائي
+use App\Models\User;
 use App\Modules\HR\Console\Commands\RecordAutoAttendanceCommand;
+use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Route;
+use Illuminate\Support\ServiceProvider;
+use Laravel\Sanctum\PersonalAccessToken;
+use Laravel\Sanctum\Sanctum;
 
 class ModuleServiceProvider extends ServiceProvider
 {
     public function boot(): void
     {
         Gate::before(function ($user, $ability) {
-            return $user->hasRole('Super Admin') ? true : null;
+            return ($user instanceof User && $user->hasRole('Super Admin')) ? true : null;
         });
+
+        // 0. عزل توكنات حسابات المرضى عن مسارات الـ ERP والطاقم الطبي بدون أي استعلامات إضافية
+        $this->configureSanctumTokenIsolation();
 
         // 1. تسجيل ربط العلاقات المتعددة (Morph Map) للجهات
         $this->registerMorphMaps();
@@ -39,7 +43,10 @@ class ModuleServiceProvider extends ServiceProvider
         // 6. تسجيل سياسات المبيعات ونقاط البيع (Sales)
         $this->registerSalesPolicies();
 
-        // 7. تسجيل أوامر الكونسول (Console Commands)
+        // 7. تسجيل سياسات موديول العيادات والأرشفة الطبية (Clinic)
+        $this->registerClinicPolicies();
+
+        // 8. تسجيل أوامر الكونسول (Console Commands)
         if ($this->app->runningInConsole()) {
             $this->commands([
                 RecordAutoAttendanceCommand::class,
@@ -57,6 +64,31 @@ class ModuleServiceProvider extends ServiceProvider
         foreach ($modules as $module) {
             $this->loadModule(basename($module));
         }
+    }
+
+    /**
+     * عزل توكنات Sanctum بين حسابات مرضى تطبيق العيادات ومستخدمي النظام والطاقم
+     */
+    protected function configureSanctumTokenIsolation(): void
+    {
+        Sanctum::authenticateAccessTokensUsing(function (PersonalAccessToken $accessToken, bool $isValid): bool {
+            if (! $isValid) {
+                return false;
+            }
+
+            $isPatientToken = $accessToken->tokenable_type === \App\Modules\Clinic\Models\PatientAccount::class;
+            $isPatientRoute = request()->is('api/clinic/patient') || request()->is('api/clinic/patient/*');
+
+            if ($isPatientToken) {
+                return $isPatientRoute;
+            }
+
+            if ($isPatientRoute) {
+                return false;
+            }
+
+            return true;
+        });
     }
 
     /**
@@ -145,6 +177,21 @@ class ModuleServiceProvider extends ServiceProvider
         Gate::policy(\App\Modules\Sales\Models\PosShift::class, \App\Modules\Sales\Policies\PosShiftPolicy::class);
         Gate::policy(\App\Modules\Sales\Models\SalesInvoice::class, \App\Modules\Sales\Policies\SalesInvoicePolicy::class);
         Gate::policy(\App\Modules\Sales\Models\SalesInvoicePayment::class, \App\Modules\Sales\Policies\SalesInvoicePaymentPolicy::class);
+    }
+
+    /**
+     * تسجيل سياسات موديول العيادات والأرشفة الطبية
+     */
+    protected function registerClinicPolicies(): void
+    {
+        Gate::policy(\App\Modules\Clinic\Models\MedicalCenter::class, \App\Modules\Clinic\Policies\MedicalCenterPolicy::class);
+        Gate::policy(\App\Modules\Clinic\Models\Specialty::class, \App\Modules\Clinic\Policies\SpecialtyPolicy::class);
+        Gate::policy(\App\Modules\Clinic\Models\Doctor::class, \App\Modules\Clinic\Policies\DoctorPolicy::class);
+        Gate::policy(\App\Modules\Clinic\Models\DoctorSchedule::class, \App\Modules\Clinic\Policies\DoctorSchedulePolicy::class);
+        Gate::policy(\App\Modules\Clinic\Models\Patient::class, \App\Modules\Clinic\Policies\PatientPolicy::class);
+        Gate::policy(\App\Modules\Clinic\Models\ClinicShift::class, \App\Modules\Clinic\Policies\ClinicShiftPolicy::class);
+        Gate::policy(\App\Modules\Clinic\Models\Visit::class, \App\Modules\Clinic\Policies\VisitPolicy::class);
+        Gate::policy(\App\Modules\Clinic\Models\MedicalRecord::class, \App\Modules\Clinic\Policies\MedicalRecordPolicy::class);
     }
 
     /**

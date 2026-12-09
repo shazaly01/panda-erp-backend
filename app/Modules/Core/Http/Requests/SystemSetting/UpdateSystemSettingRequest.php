@@ -36,6 +36,7 @@ class UpdateSystemSettingRequest extends FormRequest
                     'inventory',
                     'purchasing',
                     'hr',
+                    'clinic',
                 ]),
             ],
             'company_name' => [

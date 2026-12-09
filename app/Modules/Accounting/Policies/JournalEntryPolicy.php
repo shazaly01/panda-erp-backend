@@ -5,8 +5,9 @@ declare(strict_types=1);
 namespace App\Modules\Accounting\Policies;
 
 use App\Models\User;
-use App\Modules\Accounting\Models\JournalEntry;
+use App\Modules\Accounting\Enums\EntrySource;
 use App\Modules\Accounting\Enums\EntryStatus;
+use App\Modules\Accounting\Models\JournalEntry;
 use Illuminate\Auth\Access\HandlesAuthorization;
 
 class JournalEntryPolicy
@@ -29,11 +30,13 @@ class JournalEntryPolicy
     }
 
     /**
-     * التعديل مسموح فقط إذا كان القيد "مسودة"
+     * التعديل مسموح فقط للقيود اليدوية (سواء كانت مسودة أو مُرحّلة)
      */
     public function update(User $user, JournalEntry $entry): bool
     {
-        return $user->can('journal_entry.update') && $entry->status === EntryStatus::Draft;
+        return $user->can('journal_entry.update')
+            && $entry->source === EntrySource::Manual
+            && in_array($entry->status, [EntryStatus::Draft, EntryStatus::Posted], true);
     }
 
     /**

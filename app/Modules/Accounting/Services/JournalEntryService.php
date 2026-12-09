@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Accounting\Services;
 
 use App\Modules\Accounting\DTO\JournalEntryDto;
+use App\Modules\Accounting\Enums\EntrySource;
 use App\Modules\Accounting\Enums\EntryStatus;
 use App\Modules\Accounting\Models\JournalEntry;
 use App\Modules\Core\Services\SequenceService;
@@ -48,28 +49,34 @@ class JournalEntryService
     }
 
     /**
-     * تعديل قيد موجود (مسودة)
+     * تعديل قيد يدوي موجود (مسودة أو مُرحّل مع الحفاظ على رقم القيد وحالة الترحيل)
      * الاستراتيجية: الحذف الكامل للتفاصيل وإعادة إنشائها (Recreation Strategy)
      */
     public function updateEntry(JournalEntry $entry, JournalEntryDto $dto): JournalEntry
     {
-        // 1. حماية القيود المرحلة
-        if ($entry->status !== EntryStatus::Draft) {
+        // 1. حصر التعديل على القيود اليدوية فقط ومنع تعديل قيود السندات والفواتير
+        if ($entry->source !== EntrySource::Manual) {
             throw ValidationException::withMessages([
-                'status' => ['لا يمكن تعديل القيد لأنه مرحل أو ملغي.'],
+                'source' => ['لا يمكن تعديل القيود الآلية الناتجة عن الشاشات الأخرى من شاشة القيود اليومية.'],
             ]);
         }
 
-        // 2. التحقق من التوازن للبيانات الجديدة
+        // 2. السماح بتعديل المسودة والمُرحّل ومنع القيد الملغي
+        if (!in_array($entry->status, [EntryStatus::Draft, EntryStatus::Posted], true)) {
+            throw ValidationException::withMessages([
+                'status' => ['لا يمكن تعديل القيد لأنه ملغي أو في حالة غير صالحة.'],
+            ]);
+        }
+
+        // 3. التحقق من التوازن للبيانات الجديدة
         $this->validateBalance($dto);
 
         return DB::transaction(function () use ($entry, $dto) {
-            // تحديث البيانات الأساسية
+            // تحديث البيانات الأساسية مع الإبقاء على رقم القيد وحالة الترحيل كما هي
             $entry->update([
                 'date'           => $dto->date,
                 'description'    => $dto->description,
                 'currency_id'    => $dto->currency_id,
-                'source'         => $dto->source ?? $entry->source,
                 'reference_type' => $dto->reference_type ?? $entry->reference_type,
                 'reference_id'   => $dto->reference_id ?? $entry->reference_id,
             ]);

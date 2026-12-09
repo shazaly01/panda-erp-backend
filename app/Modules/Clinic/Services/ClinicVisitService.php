@@ -1,0 +1,561 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Modules\Clinic\Services;
+
+use App\Models\User;
+use App\Modules\Clinic\Enums\BookingSource;
+use App\Modules\Clinic\Enums\ShiftStatus;
+use App\Modules\Clinic\Enums\VisitStatus;
+use App\Modules\Clinic\Models\ClinicShift;
+use App\Modules\Clinic\Models\Doctor;
+use App\Modules\Clinic\Models\DoctorSchedule;
+use App\Modules\Clinic\Models\Patient;
+use App\Modules\Clinic\Models\PatientAccount;
+use App\Modules\Clinic\Models\Visit;
+use App\Modules\Core\Services\SequenceService;
+use Carbon\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+
+class ClinicVisitService
+{
+    public function __construct(
+        private readonly SequenceService $sequenceService
+    ) {}
+
+    public function bookVisit(array $data, User|PatientAccount $actor): Visit
+    {
+        return DB::transaction(function () use ($data, $actor): Visit {
+            $centerId = (int) $data['medical_center_id'];
+            $doctorId = (int) $data['doctor_id'];
+            $patientId = (int) $data['patient_id'];
+            $visitDate = Carbon::parse($data['visit_date'])->toDateString();
+
+            $doctor = Doctor::active()->findOrFail($doctorId);
+            $centerAssignment = $doctor->medicalCenters()
+                ->where('clinic_centers.id', $centerId)
+                ->where('clinic_centers.is_active', true)
+                ->wherePivot('is_active', true)
+                ->first();
+
+            if (! $centerAssignment) {
+                throw ValidationException::withMessages([
+                    'doctor_id' => ['الطبيب غير متاح أو غير مرتبط بهذا المركز الصحي.'],
+                ]);
+            }
+
+            $patient = Patient::findOrFail($patientId);
+
+            if ($actor instanceof PatientAccount) {
+                if ((int) $patient->patient_account_id !== (int) $actor->id) {
+                    throw ValidationException::withMessages([
+                        'patient_id' => ['ملف المريض المحدد لا يتبع لحسابك.'],
+                    ]);
+                }
+                $bookingSource = BookingSource::APP;
+            } else {
+                $bookingSource = isset($data['booking_source'])
+                    ? BookingSource::from((string) $data['booking_source'])
+                    : BookingSource::WALK_IN;
+            }
+
+            $shift = $this->resolveShiftForBooking(
+                $centerId,
+                $doctorId,
+                $visitDate,
+                isset($data['clinic_shift_id']) ? (int) $data['clinic_shift_id'] : null,
+                $actor
+            );
+
+            $duplicateExists = Visit::where('clinic_shift_id', $shift->id)
+                ->where('patient_id', $patient->id)
+                ->whereNotIn('status', [
+                    VisitStatus::COMPLETED->value,
+                    VisitStatus::CANCELLED->value,
+                    VisitStatus::NO_SHOW->value,
+                ])
+                ->lockForUpdate()
+                ->exists();
+
+            if ($duplicateExists) {
+                throw ValidationException::withMessages([
+                    'patient_id' => ['يوجد حجز نشط مسبق لهذا المريض في نفس الوردية.'],
+                ]);
+            }
+
+            if ($bookingSource !== BookingSource::EMERGENCY) {
+                $maxBookings = $shift->schedule?->max_bookings
+                    ?? ($centerAssignment->pivot->max_daily_bookings !== null ? (int) $centerAssignment->pivot->max_daily_bookings : null);
+
+                if ($maxBookings !== null) {
+                    $activeBookingsCount = Visit::where('clinic_shift_id', $shift->id)
+                        ->whereNotIn('status', [
+                            VisitStatus::CANCELLED->value,
+                            VisitStatus::NO_SHOW->value,
+                        ])
+                        ->lockForUpdate()
+                        ->count();
+
+                    if ($activeBookingsCount >= $maxBookings) {
+                        throw ValidationException::withMessages([
+                            'clinic_shift_id' => ['اكتمل الحد الأقصى للحجوزات في هذه الوردية.'],
+                        ]);
+                    }
+                }
+            }
+
+            $visitCode = $this->sequenceService->generateNumber('clinic_visit_code');
+            $queueNumber = $this->generateQueueNumber($shift->id, $bookingSource);
+            $sortOrder = $this->calculateInitialSortOrder($shift->id, $bookingSource);
+
+            $isImmediateArrival = in_array($bookingSource, [BookingSource::WALK_IN, BookingSource::EMERGENCY], true);
+            $now = now();
+
+            $visit = Visit::create([
+                'visit_code'              => $visitCode,
+                'medical_center_id'       => $centerId,
+                'clinic_shift_id'         => $shift->id,
+                'doctor_id'               => $doctorId,
+                'patient_id'              => $patient->id,
+                'booked_by_account_id'    => $actor instanceof PatientAccount ? $actor->id : $patient->patient_account_id,
+                'booked_by_user_id'       => $actor instanceof User ? $actor->id : null,
+                'visit_date'              => $visitDate,
+                'booking_source'          => $bookingSource,
+                'queue_number'            => $queueNumber,
+                'sort_order'              => $sortOrder,
+                'status'                  => $isImmediateArrival ? VisitStatus::WAITING : VisitStatus::BOOKED,
+                'is_confirmed_by_patient' => $isImmediateArrival,
+                'confirmed_at'            => $isImmediateArrival ? $now : null,
+                'check_in_at'             => $isImmediateArrival ? $now : null,
+                'chief_complaint'         => $data['chief_complaint'] ?? null,
+            ]);
+
+            return $visit->load(['medicalCenter', 'shift', 'doctor.user', 'doctor.specialty', 'patient']);
+        });
+    }
+
+    public function confirmByPatient(Visit $visit): Visit
+    {
+        return DB::transaction(function () use ($visit): Visit {
+            $locked = Visit::whereKey($visit->id)->lockForUpdate()->firstOrFail();
+
+            if ($locked->status->isTerminal()) {
+                throw ValidationException::withMessages([
+                    'status' => ['لا يمكن تأكيد زيارة منتهية أو ملغاة.'],
+                ]);
+            }
+
+            $updates = [
+                'is_confirmed_by_patient' => true,
+                'confirmed_at'            => $locked->confirmed_at ?? now(),
+            ];
+
+            if ($locked->status === VisitStatus::BOOKED) {
+                $updates['status'] = VisitStatus::CONFIRMED;
+            }
+
+            $locked->update($updates);
+
+            return $locked->fresh(['medicalCenter', 'shift', 'doctor.user', 'patient']);
+        });
+    }
+
+    public function checkIn(Visit $visit): Visit
+    {
+        return DB::transaction(function () use ($visit): Visit {
+            $locked = Visit::whereKey($visit->id)->lockForUpdate()->firstOrFail();
+
+            $allowed = [
+                VisitStatus::BOOKED,
+                VisitStatus::CONFIRMED,
+                VisitStatus::SKIPPED_LATE,
+            ];
+
+            if (! in_array($locked->status, $allowed, true)) {
+                throw ValidationException::withMessages([
+                    'status' => ['لا يمكن تسجيل حضور هذه الزيارة في حالتها الحالية.'],
+                ]);
+            }
+
+            $updates = [
+                'status'                  => VisitStatus::WAITING,
+                'check_in_at'             => now(),
+                'is_confirmed_by_patient' => true,
+                'confirmed_at'            => $locked->confirmed_at ?? now(),
+            ];
+
+            if ($locked->status === VisitStatus::SKIPPED_LATE) {
+                $maxSort = Visit::where('clinic_shift_id', $locked->clinic_shift_id)
+                    ->lockForUpdate()
+                    ->max('sort_order');
+                $updates['sort_order'] = ((float) ($maxSort ?? 0)) + 100.0;
+            }
+
+            $locked->update($updates);
+
+            return $locked->fresh(['medicalCenter', 'shift', 'doctor.user', 'patient']);
+        });
+    }
+
+    public function callNext(Visit $visit): Visit
+    {
+        return DB::transaction(function () use ($visit): Visit {
+            $locked = Visit::whereKey($visit->id)->lockForUpdate()->firstOrFail();
+
+            $allowed = [
+                VisitStatus::WAITING,
+                VisitStatus::READY_FOR_REVIEW,
+            ];
+
+            if (! in_array($locked->status, $allowed, true)) {
+                throw ValidationException::withMessages([
+                    'status' => ['المريض ليس في قائمة الانتظار الجاهزة للدخول.'],
+                ]);
+            }
+
+            $shift = ClinicShift::whereKey($locked->clinic_shift_id)->lockForUpdate()->firstOrFail();
+
+            if ($shift->status === ShiftStatus::CLOSED) {
+                throw ValidationException::withMessages([
+                    'clinic_shift_id' => ['الوردية مغلقة ولا يمكن استدعاء مرضى جدد.'],
+                ]);
+            }
+
+            if ($shift->status === ShiftStatus::PAUSED) {
+                throw ValidationException::withMessages([
+                    'clinic_shift_id' => ['الوردية متوقفة مؤقتاً حالياً، يرجى استئنافها أولاً قبل استدعاء المرضى.'],
+                ]);
+            }
+
+            $hasActiveConsultation = Visit::where('clinic_shift_id', $shift->id)
+                ->where('id', '!=', $locked->id)
+                ->where('status', VisitStatus::IN_CONSULTATION->value)
+                ->lockForUpdate()
+                ->exists();
+
+            if ($hasActiveConsultation) {
+                throw ValidationException::withMessages([
+                    'status' => ['يوجد مريض آخر داخل غرفة الطبيب حالياً، يرجى إنهاء زيارته أو تحويله للمعمل أولاً.'],
+                ]);
+            }
+
+            if ($shift->status === ShiftStatus::SCHEDULED) {
+                $shift->update([
+                    'status'            => ShiftStatus::ACTIVE,
+                    'actual_start_time' => $shift->actual_start_time ?? now(),
+                ]);
+            }
+
+            $locked->update([
+                'status'     => VisitStatus::IN_CONSULTATION,
+                'entered_at' => $locked->entered_at ?? now(),
+            ]);
+
+            return $locked->fresh(['medicalCenter', 'shift', 'doctor.user', 'patient']);
+        });
+    }
+
+    public function sendToLab(Visit $visit, ?string $doctorNotes = null): Visit
+    {
+        return DB::transaction(function () use ($visit, $doctorNotes): Visit {
+            $locked = Visit::whereKey($visit->id)->lockForUpdate()->firstOrFail();
+
+            if ($locked->status !== VisitStatus::IN_CONSULTATION) {
+                throw ValidationException::withMessages([
+                    'status' => ['يمكن تحويل المريض للمعمل فقط أثناء وجوده داخل غرفة الكشف.'],
+                ]);
+            }
+
+            $updates = [
+                'status' => VisitStatus::PENDING_LAB,
+            ];
+
+            if ($doctorNotes !== null) {
+                $updates['doctor_notes'] = $doctorNotes;
+            }
+
+            $locked->update($updates);
+
+            return $locked->fresh(['medicalCenter', 'shift', 'doctor.user', 'patient']);
+        });
+    }
+
+    public function markReadyForReview(Visit $visit): Visit
+    {
+        return DB::transaction(function () use ($visit): Visit {
+            $locked = Visit::whereKey($visit->id)->lockForUpdate()->firstOrFail();
+
+            if ($locked->status !== VisitStatus::PENDING_LAB) {
+                throw ValidationException::withMessages([
+                    'status' => ['الزيارة ليست في حالة انتظار نتائج المعمل أو الأشعة.'],
+                ]);
+            }
+
+            $prioritySortOrder = $this->calculatePriorityReturnSortOrder($locked->clinic_shift_id, $locked->id);
+
+            $locked->update([
+                'status'     => VisitStatus::READY_FOR_REVIEW,
+                'sort_order' => $prioritySortOrder,
+            ]);
+
+            return $locked->fresh(['medicalCenter', 'shift', 'doctor.user', 'patient']);
+        });
+    }
+
+    public function skipLate(Visit $visit): Visit
+    {
+        return DB::transaction(function () use ($visit): Visit {
+            $locked = Visit::whereKey($visit->id)->lockForUpdate()->firstOrFail();
+
+            $allowed = [
+                VisitStatus::WAITING,
+                VisitStatus::READY_FOR_REVIEW,
+            ];
+
+            if (! in_array($locked->status, $allowed, true)) {
+                throw ValidationException::withMessages([
+                    'status' => ['لا يمكن تأجيل هذه الزيارة كمتأخر في حالتها الحالية.'],
+                ]);
+            }
+
+            $locked->update([
+                'status' => VisitStatus::SKIPPED_LATE,
+            ]);
+
+            return $locked->fresh(['medicalCenter', 'shift', 'doctor.user', 'patient']);
+        });
+    }
+
+    public function complete(Visit $visit, array $clinicalData = []): Visit
+    {
+        return DB::transaction(function () use ($visit, $clinicalData): Visit {
+            $locked = Visit::whereKey($visit->id)->lockForUpdate()->firstOrFail();
+
+            $completableStatuses = [
+                VisitStatus::IN_CONSULTATION,
+                VisitStatus::WAITING,
+                VisitStatus::READY_FOR_REVIEW,
+                VisitStatus::PENDING_LAB,
+            ];
+
+            if (! in_array($locked->status, $completableStatuses, true)) {
+                throw ValidationException::withMessages([
+                    'status' => ['لا يمكن إنهاء زيارة لم يتم تسجيل حضورها الفعلي أو هي منتهية مسبقاً.'],
+                ]);
+            }
+
+            $now = now();
+
+            $updates = [
+                'status'     => VisitStatus::COMPLETED,
+                'entered_at' => $locked->entered_at ?? $now,
+                'exited_at'  => $now,
+            ];
+
+            foreach (['chief_complaint', 'diagnosis', 'doctor_notes', 'follow_up_date'] as $field) {
+                if (array_key_exists($field, $clinicalData)) {
+                    $updates[$field] = $clinicalData[$field];
+                }
+            }
+
+            $locked->update($updates);
+
+            return $locked->fresh(['medicalCenter', 'shift', 'doctor.user', 'patient', 'medicalRecords']);
+        });
+    }
+
+    public function cancel(Visit $visit, ?string $reason = null): Visit
+    {
+        return DB::transaction(function () use ($visit, $reason): Visit {
+            $locked = Visit::whereKey($visit->id)->lockForUpdate()->firstOrFail();
+
+            if ($locked->status === VisitStatus::COMPLETED) {
+                throw ValidationException::withMessages([
+                    'status' => ['لا يمكن إلغاء زيارة مكتملة.'],
+                ]);
+            }
+
+            if ($locked->status === VisitStatus::CANCELLED) {
+                return $locked;
+            }
+
+            $locked->update([
+                'status'           => VisitStatus::CANCELLED,
+                'cancelled_reason' => $reason,
+            ]);
+
+            return $locked->fresh(['medicalCenter', 'shift', 'doctor.user', 'patient']);
+        });
+    }
+
+    public function reorder(Visit $visit, float $newSortOrder): Visit
+    {
+        return DB::transaction(function () use ($visit, $newSortOrder): Visit {
+            $locked = Visit::whereKey($visit->id)->lockForUpdate()->firstOrFail();
+            $locked->update(['sort_order' => $newSortOrder]);
+
+            return $locked->fresh(['medicalCenter', 'shift', 'doctor.user', 'patient']);
+        });
+    }
+
+    protected function resolveShiftForBooking(
+        int $centerId,
+        int $doctorId,
+        string $visitDate,
+        ?int $requestedShiftId,
+        User|PatientAccount $actor
+    ): ClinicShift {
+        if ($requestedShiftId !== null) {
+            $shift = ClinicShift::whereKey($requestedShiftId)->lockForUpdate()->firstOrFail();
+
+            if (
+                (int) $shift->medical_center_id !== $centerId ||
+                (int) $shift->doctor_id !== $doctorId ||
+                $shift->shift_date->toDateString() !== $visitDate
+            ) {
+                throw ValidationException::withMessages([
+                    'clinic_shift_id' => ['الوردية المحددة لا تطابق المركز أو الطبيب أو تاريخ الزيارة.'],
+                ]);
+            }
+
+            if (! $shift->status->isAcceptingQueue()) {
+                throw ValidationException::withMessages([
+                    'clinic_shift_id' => ['الوردية المحددة مغلقة ولا تقبل حجوزات جديدة.'],
+                ]);
+            }
+
+            return $shift;
+        }
+
+        $existingShift = ClinicShift::where('medical_center_id', $centerId)
+            ->where('doctor_id', $doctorId)
+            ->whereDate('shift_date', $visitDate)
+            ->open()
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->first();
+
+        if ($existingShift) {
+            return $existingShift;
+        }
+
+        $dayOfWeek = Carbon::parse($visitDate)->dayOfWeek;
+        $schedule = DoctorSchedule::active()
+            ->where('medical_center_id', $centerId)
+            ->where('doctor_id', $doctorId)
+            ->forDay($dayOfWeek)
+            ->orderBy('start_time')
+            ->first();
+
+        if ($schedule) {
+            return ClinicShift::create([
+                'medical_center_id'    => $centerId,
+                'doctor_id'            => $doctorId,
+                'schedule_id'          => $schedule->id,
+                'shift_date'           => $visitDate,
+                'shift_label'          => $schedule->shift_label,
+                'scheduled_start_time' => $schedule->start_time,
+                'scheduled_end_time'   => $schedule->end_time,
+                'status'               => ShiftStatus::SCHEDULED,
+                'opened_by_user_id'    => $actor instanceof User ? $actor->id : null,
+            ]);
+        }
+
+        if ($actor instanceof User) {
+            return ClinicShift::create([
+                'medical_center_id' => $centerId,
+                'doctor_id'         => $doctorId,
+                'shift_date'        => $visitDate,
+                'shift_label'       => 'وردية مفتوحة',
+                'status'            => ShiftStatus::ACTIVE,
+                'actual_start_time' => now(),
+                'opened_by_user_id' => $actor->id,
+            ]);
+        }
+
+        throw ValidationException::withMessages([
+            'visit_date' => ['لا يوجد جدول دوام متاح للطبيب في هذا المركز بالتاريخ المختار.'],
+        ]);
+    }
+
+    protected function generateQueueNumber(int $shiftId, BookingSource $source): string
+    {
+        $count = Visit::withTrashed()
+            ->where('clinic_shift_id', $shiftId)
+            ->where('booking_source', $source->value)
+            ->lockForUpdate()
+            ->count();
+
+        $nextSequence = $count + 1;
+
+        return sprintf('%s-%03d', $source->queuePrefix(), $nextSequence);
+    }
+
+    protected function calculateInitialSortOrder(int $shiftId, BookingSource $source): float
+    {
+        if ($source === BookingSource::EMERGENCY) {
+            $firstWaiting = Visit::where('clinic_shift_id', $shiftId)
+                ->whereIn('status', [
+                    VisitStatus::WAITING->value,
+                    VisitStatus::READY_FOR_REVIEW->value,
+                ])
+                ->orderBy('sort_order')
+                ->lockForUpdate()
+                ->first();
+
+            if ($firstWaiting) {
+                $previousBeforeWaiting = Visit::where('clinic_shift_id', $shiftId)
+                    ->where('sort_order', '<', $firstWaiting->sort_order)
+                    ->orderByDesc('sort_order')
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($previousBeforeWaiting) {
+                    return round(((float) $previousBeforeWaiting->sort_order + (float) $firstWaiting->sort_order) / 2, 4);
+                }
+
+                return round(((float) $firstWaiting->sort_order) - 10.0, 4);
+            }
+        }
+
+        $maxSort = Visit::where('clinic_shift_id', $shiftId)
+            ->lockForUpdate()
+            ->max('sort_order');
+
+        return round(((float) ($maxSort ?? 0)) + 100.0, 4);
+    }
+
+    protected function calculatePriorityReturnSortOrder(int $shiftId, int $excludeVisitId): float
+    {
+        $firstRegularWaiting = Visit::where('clinic_shift_id', $shiftId)
+            ->where('id', '!=', $excludeVisitId)
+            ->where('status', VisitStatus::WAITING->value)
+            ->orderBy('sort_order')
+            ->lockForUpdate()
+            ->first();
+
+        if (! $firstRegularWaiting) {
+            $maxSort = Visit::where('clinic_shift_id', $shiftId)
+                ->where('id', '!=', $excludeVisitId)
+                ->lockForUpdate()
+                ->max('sort_order');
+
+            return round(((float) ($maxSort ?? 0)) + 100.0, 4);
+        }
+
+        $previousVisit = Visit::where('clinic_shift_id', $shiftId)
+            ->where('id', '!=', $excludeVisitId)
+            ->where('sort_order', '<', $firstRegularWaiting->sort_order)
+            ->orderByDesc('sort_order')
+            ->lockForUpdate()
+            ->first();
+
+        if ($previousVisit) {
+            return round(((float) $previousVisit->sort_order + (float) $firstRegularWaiting->sort_order) / 2, 4);
+        }
+
+        return round(((float) $firstRegularWaiting->sort_order) - 10.0, 4);
+    }
+}
