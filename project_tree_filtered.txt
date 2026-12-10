@@ -1,6 +1,7 @@
 ============ [ APP FOLDER ] ============
 ├── [DIR] Console
 │   ├── [DIR] Commands
+│   │   ├── AutoBackupCommand.php
 │   │   ├── ImportInternetVouchers.php
 ├── [DIR] Enums
 │   ├── DocumentType.php
@@ -29,6 +30,9 @@
 │   │   │   ├── RegisterRequest.php
 │   │   │   ├── ResetPasswordRequest.php
 │   │   │   ├── SendOtpRequest.php
+│   │   ├── [DIR] Backup
+│   │   │   ├── BackupFileRequest.php
+│   │   │   ├── UploadRestoreBackupRequest.php
 │   │   ├── [DIR] Company
 │   │   ├── [DIR] Document
 │   │   │   ├── StoreDocumentRequest.php
@@ -224,6 +228,117 @@
 │   │   │   │   ├── WarehouseSearchProvider.php
 │   │   │   ├── TreasuryService.php
 │   │   │   ├── VoucherService.php
+│   ├── [DIR] Clinic
+│   │   ├── [DIR] Database
+│   │   │   ├── [DIR] Migrations
+│   │   │   │   ├── 2026_12_07_231939_create_clinic_centers_table.php
+│   │   │   │   ├── 2026_12_07_231945_create_clinic_specialties_table.php
+│   │   │   │   ├── 2026_12_07_232134_create_clinic_doctors_table.php
+│   │   │   │   ├── 2026_12_07_232143_create_clinic_center_doctor_table.php
+│   │   │   │   ├── 2026_12_07_232152_create_clinic_center_staff_table.php
+│   │   │   │   ├── 2026_12_07_232158_create_clinic_doctor_schedules_table.php
+│   │   │   │   ├── 2026_12_07_232333_create_clinic_patient_accounts_table.php
+│   │   │   │   ├── 2026_12_07_232340_create_clinic_patients_table.php
+│   │   │   │   ├── 2026_12_07_232347_create_clinic_shifts_table.php
+│   │   │   │   ├── 2026_12_07_232453_create_clinic_visits_table.php
+│   │   │   │   ├── 2026_12_07_232501_create_clinic_medical_records_table.php
+│   │   │   ├── [DIR] Seeders
+│   │   │   │   ├── ClinicDatabaseSeeder.php
+│   │   │   │   ├── ClinicPermissionsSeeder.php
+│   │   │   │   ├── ClinicRolesSeeder.php
+│   │   │   │   ├── ClinicSequenceSeeder.php
+│   │   ├── [DIR] Enums
+│   │   │   ├── BookingSource.php
+│   │   │   ├── CenterStaffRole.php
+│   │   │   ├── Gender.php
+│   │   │   ├── MedicalRecordCategory.php
+│   │   │   ├── PatientRelationType.php
+│   │   │   ├── RecordUploaderRole.php
+│   │   │   ├── ShiftStatus.php
+│   │   │   ├── VerificationStatus.php
+│   │   │   ├── VisitStatus.php
+│   │   ├── [DIR] Http
+│   │   │   ├── [DIR] Controllers
+│   │   │   │   ├── ClinicDashboardController.php
+│   │   │   │   ├── ClinicShiftController.php
+│   │   │   │   ├── ClinicStaffAuthController.php
+│   │   │   │   ├── DoctorController.php
+│   │   │   │   ├── DoctorScheduleController.php
+│   │   │   │   ├── MedicalCenterController.php
+│   │   │   │   ├── MedicalRecordController.php
+│   │   │   │   ├── PatientAuthController.php
+│   │   │   │   ├── PatientController.php
+│   │   │   │   ├── SpecialtyController.php
+│   │   │   │   ├── VisitController.php
+│   │   │   ├── [DIR] Requests
+│   │   │   │   ├── [DIR] Auth
+│   │   │   │   │   ├── ClinicStaffLoginRequest.php
+│   │   │   │   │   ├── PatientLoginRequest.php
+│   │   │   │   │   ├── PatientRegisterRequest.php
+│   │   │   │   │   ├── VerifyPatientOtpRequest.php
+│   │   │   │   ├── [DIR] ClinicShift
+│   │   │   │   │   ├── StoreClinicShiftRequest.php
+│   │   │   │   │   ├── UpdateClinicShiftRequest.php
+│   │   │   │   ├── [DIR] Doctor
+│   │   │   │   │   ├── StoreDoctorRequest.php
+│   │   │   │   │   ├── UpdateDoctorRequest.php
+│   │   │   │   ├── [DIR] DoctorSchedule
+│   │   │   │   │   ├── StoreDoctorScheduleRequest.php
+│   │   │   │   │   ├── UpdateDoctorScheduleRequest.php
+│   │   │   │   ├── [DIR] MedicalCenter
+│   │   │   │   │   ├── StoreMedicalCenterRequest.php
+│   │   │   │   │   ├── SyncCenterStaffRequest.php
+│   │   │   │   │   ├── UpdateMedicalCenterRequest.php
+│   │   │   │   ├── [DIR] MedicalRecord
+│   │   │   │   │   ├── StoreMedicalRecordRequest.php
+│   │   │   │   │   ├── VerifyMedicalRecordRequest.php
+│   │   │   │   ├── [DIR] Patient
+│   │   │   │   │   ├── StorePatientRequest.php
+│   │   │   │   │   ├── UpdatePatientRequest.php
+│   │   │   │   ├── [DIR] Specialty
+│   │   │   │   │   ├── StoreSpecialtyRequest.php
+│   │   │   │   │   ├── UpdateSpecialtyRequest.php
+│   │   │   │   ├── [DIR] Visit
+│   │   │   │   │   ├── StoreVisitRequest.php
+│   │   │   │   │   ├── UpdateVisitRequest.php
+│   │   │   ├── [DIR] Resources
+│   │   │   │   ├── ClinicShiftResource.php
+│   │   │   │   ├── DoctorResource.php
+│   │   │   │   ├── DoctorScheduleResource.php
+│   │   │   │   ├── MedicalCenterResource.php
+│   │   │   │   ├── MedicalRecordResource.php
+│   │   │   │   ├── PatientAccountResource.php
+│   │   │   │   ├── PatientHistoryResource.php
+│   │   │   │   ├── PatientResource.php
+│   │   │   │   ├── SpecialtyResource.php
+│   │   │   │   ├── VisitResource.php
+│   │   ├── [DIR] Models
+│   │   │   ├── ClinicShift.php
+│   │   │   ├── Doctor.php
+│   │   │   ├── DoctorSchedule.php
+│   │   │   ├── MedicalCenter.php
+│   │   │   ├── MedicalRecord.php
+│   │   │   ├── Patient.php
+│   │   │   ├── PatientAccount.php
+│   │   │   ├── Specialty.php
+│   │   │   ├── Visit.php
+│   │   ├── [DIR] Policies
+│   │   │   ├── ClinicShiftPolicy.php
+│   │   │   ├── DoctorPolicy.php
+│   │   │   ├── DoctorSchedulePolicy.php
+│   │   │   ├── MedicalCenterPolicy.php
+│   │   │   ├── MedicalRecordPolicy.php
+│   │   │   ├── PatientPolicy.php
+│   │   │   ├── SpecialtyPolicy.php
+│   │   │   ├── VisitPolicy.php
+│   │   ├── [DIR] Routes
+│   │   │   ├── api.php
+│   │   ├── [DIR] Services
+│   │   │   ├── ClinicPatientAuthService.php
+│   │   │   ├── ClinicVisitService.php
+│   │   │   ├── MedicalRecordService.php
+│   │   ├── [DIR] Support
+│   │   │   ├── ClinicCenterScope.php
 │   ├── [DIR] Core
 │   │   ├── [DIR] Database
 │   │   │   ├── [DIR] Migrations
@@ -940,6 +1055,7 @@
 │   ├── ModuleServiceProvider.php
 ├── [DIR] Services
 │   ├── AuthService.php
+│   ├── BackupService.php
 │   ├── DocumentService.php
 │   ├── RoleService.php
 │   ├── [DIR] WhatsApp
