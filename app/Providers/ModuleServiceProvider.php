@@ -117,6 +117,7 @@ class ModuleServiceProvider extends ServiceProvider
     protected function registerAccountingPolicies(): void
     {
         Gate::policy(\App\Modules\Accounting\Models\Account::class, \App\Modules\Accounting\Policies\AccountPolicy::class);
+        Gate::policy(\App\Modules\Accounting\Models\AccountMapping::class, \App\Modules\Accounting\Policies\AccountMappingPolicy::class);
         Gate::policy(\App\Modules\Accounting\Models\CostCenter::class, \App\Modules\Accounting\Policies\CostCenterPolicy::class);
         Gate::policy(\App\Modules\Accounting\Models\JournalEntry::class, \App\Modules\Accounting\Policies\JournalEntryPolicy::class);
         Gate::policy(\App\Modules\Accounting\Models\FiscalYear::class, \App\Modules\Accounting\Policies\FiscalYearPolicy::class);
@@ -174,6 +175,7 @@ class ModuleServiceProvider extends ServiceProvider
     protected function registerSalesPolicies(): void
     {
         Gate::policy(\App\Modules\Sales\Models\PosTerminal::class, \App\Modules\Sales\Policies\PosTerminalPolicy::class);
+        Gate::policy(\App\Modules\Sales\Models\PosTable::class, \App\Modules\Sales\Policies\PosTablePolicy::class);
         Gate::policy(\App\Modules\Sales\Models\PosShift::class, \App\Modules\Sales\Policies\PosShiftPolicy::class);
         Gate::policy(\App\Modules\Sales\Models\SalesInvoice::class, \App\Modules\Sales\Policies\SalesInvoicePolicy::class);
         Gate::policy(\App\Modules\Sales\Models\SalesInvoicePayment::class, \App\Modules\Sales\Policies\SalesInvoicePaymentPolicy::class);

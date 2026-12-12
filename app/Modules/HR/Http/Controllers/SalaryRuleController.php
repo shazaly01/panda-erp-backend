@@ -5,10 +5,13 @@ declare(strict_types=1);
 namespace App\Modules\HR\Http\Controllers;
 
 use App\Http\Controllers\Controller;
+use App\Modules\HR\Enums\SalaryRuleType;
 use App\Modules\HR\Http\Requests\SalaryRule\SalaryRuleRequest;
 use App\Modules\HR\Http\Resources\SalaryRuleResource;
 use App\Modules\HR\Models\SalaryRule;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\DB;
 
 class SalaryRuleController extends Controller
 {
@@ -27,8 +30,11 @@ class SalaryRuleController extends Controller
     {
         $rules = SalaryRule::query()
             ->with([
+                'account:id,code,name',
+                'creditAccount:id,code,name',
                 'accountMapping.account',
                 'creditAccountMapping.account',
+                'brackets',
             ])
             ->orderBy('category')
             ->orderBy('id')
@@ -38,14 +44,27 @@ class SalaryRuleController extends Controller
     }
 
     /**
-     * إنشاء قاعدة راتب جديدة
+     * إنشاء قاعدة راتب جديدة (مع دعم الشرائح المتدرجة)
      */
     public function store(SalaryRuleRequest $request): JsonResponse
     {
-        $salaryRule = SalaryRule::create($request->validated());
+        $validated = $request->validated();
+        $brackets = $validated['brackets'] ?? [];
+        $ruleData = Arr::except($validated, ['brackets']);
+
+        $salaryRule = DB::transaction(function () use ($ruleData, $brackets): SalaryRule {
+            $rule = SalaryRule::create($ruleData);
+            $this->syncBrackets($rule, $brackets);
+
+            return $rule;
+        });
+
         $salaryRule->load([
+            'account:id,code,name',
+            'creditAccount:id,code,name',
             'accountMapping.account',
             'creditAccountMapping.account',
+            'brackets',
         ]);
 
         return response()->json([
@@ -60,28 +79,70 @@ class SalaryRuleController extends Controller
     public function show(SalaryRule $salaryRule): JsonResponse
     {
         $salaryRule->load([
+            'account:id,code,name',
+            'creditAccount:id,code,name',
             'accountMapping.account',
             'creditAccountMapping.account',
+            'brackets',
         ]);
 
         return response()->json(new SalaryRuleResource($salaryRule));
     }
 
     /**
-     * تحديث بيانات القاعدة
+     * تحديث بيانات القاعدة (مع مزامنة الشرائح المتدرجة)
      */
     public function update(SalaryRuleRequest $request, SalaryRule $salaryRule): JsonResponse
     {
-        $salaryRule->update($request->validated());
+        $validated = $request->validated();
+        $hasBrackets = array_key_exists('brackets', $validated);
+        $brackets = $validated['brackets'] ?? [];
+        $ruleData = Arr::except($validated, ['brackets']);
+
+        DB::transaction(function () use ($salaryRule, $ruleData, $hasBrackets, $brackets): void {
+            $salaryRule->update($ruleData);
+
+            if ($salaryRule->type !== SalaryRuleType::Bracket) {
+                $salaryRule->brackets()->delete();
+            } elseif ($hasBrackets) {
+                $this->syncBrackets($salaryRule, $brackets);
+            }
+        });
+
         $salaryRule->load([
+            'account:id,code,name',
+            'creditAccount:id,code,name',
             'accountMapping.account',
             'creditAccountMapping.account',
+            'brackets',
         ]);
 
         return response()->json([
             'message' => 'تم تحديث قاعدة الراتب بنجاح',
             'data'    => new SalaryRuleResource($salaryRule),
         ]);
+    }
+
+    /**
+     * مزامنة شرائح قاعدة الراتب المتدرجة
+     */
+    protected function syncBrackets(SalaryRule $salaryRule, array $brackets): void
+    {
+        if ($salaryRule->type !== SalaryRuleType::Bracket) {
+            return;
+        }
+
+        $salaryRule->brackets()->delete();
+
+        foreach (array_values($brackets) as $index => $bracket) {
+            $salaryRule->brackets()->create([
+                'min_amount'   => (float) $bracket['min_amount'],
+                'max_amount'   => isset($bracket['max_amount']) && $bracket['max_amount'] !== '' ? (float) $bracket['max_amount'] : null,
+                'rate'         => (float) $bracket['rate'],
+                'fixed_amount' => isset($bracket['fixed_amount']) ? (float) $bracket['fixed_amount'] : 0.0,
+                'sequence'     => isset($bracket['sequence']) ? (int) $bracket['sequence'] : ($index + 1),
+            ]);
+        }
     }
 
     /**

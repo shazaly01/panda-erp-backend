@@ -4,11 +4,16 @@ declare(strict_types=1);
 
 namespace App\Modules\HR\Models;
 
-use Illuminate\Database\Eloquent\Model;
-use Illuminate\Database\Eloquent\SoftDeletes;
-use Illuminate\Database\Eloquent\Factories\HasFactory;
+use App\Modules\Accounting\Models\Account;
+use App\Modules\Accounting\Models\AccountMapping;
+use App\Modules\HR\Enums\DeductionStage;
 use App\Modules\HR\Enums\SalaryRuleCategory;
 use App\Modules\HR\Enums\SalaryRuleType;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\SoftDeletes;
 
 class SalaryRule extends Model
 {
@@ -18,32 +23,59 @@ class SalaryRule extends Model
         'name',
         'code',
         'category',
+        'deduction_stage',
         'type',
         'value',
         'percentage_of_code',
         'formula_expression',
+        'account_id',
+        'credit_account_id',
         'account_mapping_key',
+        'credit_account_mapping_key',
         'is_active',
-        'description'
+        'description',
     ];
 
     protected $casts = [
-        'category' => SalaryRuleCategory::class,
-        'type' => SalaryRuleType::class,
-        'value' => 'decimal:4',
-        'is_active' => 'boolean',
+        'category'          => SalaryRuleCategory::class,
+        'deduction_stage'   => DeductionStage::class,
+        'type'              => SalaryRuleType::class,
+        'value'             => 'decimal:4',
+        'account_id'        => 'integer',
+        'credit_account_id' => 'integer',
+        'is_active'         => 'boolean',
     ];
 
-
-
-    public function accountMapping()
+    public function brackets(): HasMany
     {
-        // نحدد المفتاح الأجنبي (account_mapping_key) في هذا النموذج
-        // والمفتاح المحلي (key) في نموذج AccountMapping
-        return $this->belongsTo(
-            \App\Modules\Accounting\Models\AccountMapping::class,
-            'account_mapping_key',
-            'key'
-        );
+        return $this->hasMany(SalaryRuleBracket::class, 'salary_rule_id')
+            ->orderBy('sequence', 'asc')
+            ->orderBy('min_amount', 'asc');
+    }
+
+    /**
+     * الحساب المحاسبي المباشر من شجرة الحسابات (مصروف أو التزام)
+     */
+    public function account(): BelongsTo
+    {
+        return $this->belongsTo(Account::class, 'account_id');
+    }
+
+    /**
+     * الحساب الدائن المباشر لمساهمات الشركة (حساب الالتزام/الهيئة)
+     */
+    public function creditAccount(): BelongsTo
+    {
+        return $this->belongsTo(Account::class, 'credit_account_id');
+    }
+
+    public function accountMapping(): BelongsTo
+    {
+        return $this->belongsTo(AccountMapping::class, 'account_mapping_key', 'key');
+    }
+
+    public function creditAccountMapping(): BelongsTo
+    {
+        return $this->belongsTo(AccountMapping::class, 'credit_account_mapping_key', 'key');
     }
 }

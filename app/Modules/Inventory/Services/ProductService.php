@@ -35,6 +35,9 @@ class ProductService
     {
         return DB::transaction(function () use ($data, $image, $userId): Product {
             $type = $data['type'];
+            $inventoryPolicy = $type === Product::TYPE_SERVICE
+                ? Product::POLICY_NO_STOCK_DEDUCTION
+                : $data['inventory_policy'];
 
             $product = Product::create([
                 'category_id' => $data['category_id'] ?? null,
@@ -43,7 +46,7 @@ class ProductService
                 'sku' => $data['sku'] ?? null,
                 'description' => $data['description'] ?? null,
                 'type' => $type,
-                'inventory_policy' => $data['inventory_policy'],
+                'inventory_policy' => $inventoryPolicy,
                 'tracking_type' => $data['tracking_type'],
                 'valuation_method' => $data['valuation_method'],
                 'cost_price' => $data['cost_price'] ?? 0.0000,
@@ -96,14 +99,19 @@ class ProductService
     ): Product {
         return DB::transaction(function () use ($product, $data, $image, $userId): Product {
             // 1. تحديث بيانات الصنف الأساسية مع السماح بتفريغ الحقول الاختيارية إلى null
+            $effectiveType = $data['type'] ?? $product->type;
+            $effectivePolicy = $effectiveType === Product::TYPE_SERVICE
+                ? Product::POLICY_NO_STOCK_DEDUCTION
+                : ($data['inventory_policy'] ?? $product->inventory_policy);
+
             $product->update([
                 'category_id' => array_key_exists('category_id', $data) ? $data['category_id'] : $product->category_id,
                 'name' => $data['name'] ?? $product->name,
                 'aliases' => array_key_exists('aliases', $data) ? $data['aliases'] : $product->aliases,
                 'sku' => array_key_exists('sku', $data) ? $data['sku'] : $product->sku,
                 'description' => array_key_exists('description', $data) ? $data['description'] : $product->description,
-                'type' => $data['type'] ?? $product->type,
-                'inventory_policy' => $data['inventory_policy'] ?? $product->inventory_policy,
+                'type' => $effectiveType,
+                'inventory_policy' => $effectivePolicy,
                 'tracking_type' => $data['tracking_type'] ?? $product->tracking_type,
                 'valuation_method' => $data['valuation_method'] ?? $product->valuation_method,
                 'cost_price' => array_key_exists('cost_price', $data)
@@ -132,10 +140,15 @@ class ProductService
             }
 
             // 4. مزامنة قائمة المكونات الافتراضية (BOM) إذا كان الصنف تجميعياً
-            $effectiveType = $data['type'] ?? $product->type;
-            if ($effectiveType === 'composite') {
-                if (isset($data['bom_items'])) {
+            if ($effectiveType === Product::TYPE_COMPOSITE) {
+                if (! empty($data['bom_items'])) {
                     $this->syncDefaultBom($product, $data['bom_items']);
+                } elseif (array_key_exists('bom_items', $data) && $effectivePolicy !== Product::POLICY_NO_STOCK_DEDUCTION) {
+                    $defaultBom = $product->boms()->where('is_default', true)->first();
+                    if ($defaultBom) {
+                        $defaultBom->items()->withTrashed()->forceDelete();
+                        $defaultBom->update(['is_active' => false]);
+                    }
                 }
             } else {
                 $product->boms()->where('is_default', true)->update(['is_active' => false]);
@@ -428,7 +441,8 @@ class ProductService
         ?array $allowedCategoryIds = null,
         ?int $categoryId = null,
         ?string $search = null,
-        int $limit = 100
+        int $limit = 100,
+        ?int $bomWarehouseId = null
     ): array {
         $safeLimit = max(1, min($limit, 200));
 
@@ -526,7 +540,7 @@ class ProductService
         }
 
         // 5. إلحاق الرصيد المتاح والأسعار المحسوبة لجميع الوحدات وفق مستودع وقائمة أسعار نقطة البيع
-        $this->enrichProductsWithStockAndPrice($products, $warehouseId, $priceListId);
+        $this->enrichProductsWithStockAndPrice($products, $warehouseId, $priceListId, $bomWarehouseId);
 
         return [
             'categories' => $categories,
@@ -547,7 +561,8 @@ class ProductService
         int $limit = 10,
         ?array $categoryIds = null,
         ?bool $canBeSold = true,
-        ?bool $canBePurchased = null
+        ?bool $canBePurchased = null,
+        ?int $bomWarehouseId = null
     ): Collection {
         $cleanSearch = trim($search);
 
@@ -594,7 +609,8 @@ class ProductService
             $this->enrichProductsWithStockAndPrice(
                 new Collection([$product]),
                 $warehouseId,
-                $priceListId
+                $priceListId,
+                $bomWarehouseId
             );
 
             return new Collection([$product]);
@@ -630,7 +646,8 @@ class ProductService
             $this->enrichProductsWithStockAndPrice(
                 new Collection([$product]),
                 $warehouseId,
-                $priceListId
+                $priceListId,
+                $bomWarehouseId
             );
 
             return new Collection([$product]);
@@ -688,7 +705,7 @@ class ProductService
             $product->scanned_quantity = 1.0000;
         }
 
-        $this->enrichProductsWithStockAndPrice($products, $warehouseId, $priceListId);
+        $this->enrichProductsWithStockAndPrice($products, $warehouseId, $priceListId, $bomWarehouseId);
 
         return $products;
     }
@@ -726,10 +743,13 @@ class ProductService
     }
 
     /**
-     * إلحاق كميات واضحة بالأصناف دون حفظها في قاعدة البيانات.
+     * إلحاق كميات واضحة بالأصناف دون حفظها في قاعدة البيانات (شاملاً الكمية القابلة للتحضير لأصناف BOM).
      */
-    public function enrichInventoryQuantities(SupportCollection $products, ?int $warehouseId = null): SupportCollection
-    {
+    public function enrichInventoryQuantities(
+        SupportCollection $products,
+        ?int $warehouseId = null,
+        ?int $bomWarehouseId = null
+    ): SupportCollection {
         if ($products->isEmpty()) {
             return $products;
         }
@@ -746,17 +766,29 @@ class ProductService
             ->keyBy('product_id');
 
         $cylinderCounts = $this->buildCylinderCounts($products, $warehouseId);
+        $producibleCounts = $this->buildBomProducibleQuantities($products, $bomWarehouseId ?? $warehouseId);
 
         foreach ($products as $product) {
             $stock = $stocks->get($product->id);
-            $product->available_quantity = (float) ($stock?->available_qty ?? 0.0000);
             $product->quantity_warehouse_id = $warehouseId;
+
+            if ($product->skipsStockTracking()) {
+                $product->available_quantity = null;
+                $product->producible_quantity = null;
+            } elseif ($product->deductsBomOnSale()) {
+                $producible = (float) ($producibleCounts[(int) $product->id] ?? 0.0);
+                $product->producible_quantity = $producible;
+                $product->available_quantity = $producible;
+            } else {
+                $product->producible_quantity = null;
+                $product->available_quantity = (float) ($stock?->available_qty ?? 0.0000);
+            }
 
             if ($product->tracking_type === 'by_weight_serial') {
                 $counts = $cylinderCounts[(int) $product->id];
                 $product->gas_stock_kg = (float) ($stock?->stock_qty ?? 0.0000);
                 $product->gas_reserved_kg = (float) ($stock?->reserved_qty ?? 0.0000);
-                $product->gas_available_kg = $product->available_quantity;
+                $product->gas_available_kg = (float) ($stock?->available_qty ?? 0.0000);
                 $product->cylinders_by_status = $counts;
                 $product->cylinders_count = array_sum($counts);
             } else {
@@ -769,6 +801,99 @@ class ProductService
         }
 
         return $products;
+    }
+
+    /**
+     * حساب الكمية القابلة للتحضير لأصناف BOM من أرصدة المواد الأولية باستعلامين مجمّعين فقط (صفر N+1).
+     *
+     * @return array<int, float>
+     */
+    protected function buildBomProducibleQuantities(SupportCollection $products, ?int $rawWarehouseId): array
+    {
+        $bomProductIds = $products
+            ->filter(fn (Product $product): bool => $product->deductsBomOnSale())
+            ->pluck('id')
+            ->map(fn ($id): int => (int) $id)
+            ->unique()
+            ->values()
+            ->all();
+
+        if ($bomProductIds === []) {
+            return [];
+        }
+
+        $activeBomsByProduct = Bom::query()
+            ->with(['items.productUnit', 'productUnit'])
+            ->whereIn('product_id', $bomProductIds)
+            ->where('is_active', true)
+            ->orderByDesc('is_default')
+            ->orderBy('id')
+            ->get()
+            ->groupBy('product_id')
+            ->map(fn (SupportCollection $group): ?Bom => $group->first());
+
+        $rawMaterialIds = $activeBomsByProduct
+            ->filter()
+            ->flatMap(fn (Bom $bom) => $bom->items->pluck('raw_material_id'))
+            ->map(fn ($id): int => (int) $id)
+            ->unique()
+            ->values()
+            ->all();
+
+        $rawStocks = collect();
+        if ($rawMaterialIds !== []) {
+            $rawQuery = ProductStock::query()->whereIn('product_id', $rawMaterialIds);
+            if ($rawWarehouseId !== null) {
+                $rawQuery->where('warehouse_id', $rawWarehouseId);
+            }
+
+            $rawStocks = $rawQuery
+                ->groupBy('product_id')
+                ->selectRaw('product_id, COALESCE(SUM(quantity - reserved_quantity), 0) as available_qty')
+                ->get()
+                ->keyBy('product_id');
+        }
+
+        $result = [];
+
+        foreach ($bomProductIds as $productId) {
+            /** @var Bom|null $bom */
+            $bom = $activeBomsByProduct->get($productId);
+            if (! $bom || $bom->items->isEmpty()) {
+                $result[$productId] = 0.0;
+                continue;
+            }
+
+            $bomOutputQty = (float) $bom->quantity > 0 ? (float) $bom->quantity : 1.0;
+            $bomOutputFactor = $bom->productUnit && (float) $bom->productUnit->conversion_factor > 0
+                ? (float) $bom->productUnit->conversion_factor
+                : 1.0;
+            $bomBaseOutput = max(0.000001, $bomOutputQty * $bomOutputFactor);
+
+            $minProducible = INF;
+
+            foreach ($bom->items as $bomItem) {
+                $rawAvail = max(0.0, (float) ($rawStocks->get($bomItem->raw_material_id)?->available_qty ?? 0.0));
+                $wasteFactor = 1.0 + ((float) $bomItem->waste_percentage / 100);
+                $rawUnitFactor = $bomItem->productUnit && (float) $bomItem->productUnit->conversion_factor > 0
+                    ? (float) $bomItem->productUnit->conversion_factor
+                    : 1.0;
+
+                $requiredPerUnit = ((float) $bomItem->quantity * $wasteFactor * $rawUnitFactor) / $bomBaseOutput;
+                if ($requiredPerUnit <= 0) {
+                    continue;
+                }
+
+                $possible = floor(($rawAvail + 1e-9) / $requiredPerUnit);
+                if ($possible < $minProducible) {
+                    $minProducible = $possible;
+                }
+            }
+
+            $result[$productId] = $minProducible === INF ? 0.0 : max(0.0, (float) $minProducible);
+        }
+
+        return $result;
     }
 
     /**
@@ -827,13 +952,14 @@ class ProductService
     protected function enrichProductsWithStockAndPrice(
         Collection $products,
         ?int $warehouseId,
-        ?int $priceListId
+        ?int $priceListId,
+        ?int $bomWarehouseId = null
     ): void {
         if ($products->isEmpty()) {
             return;
         }
 
-        $this->enrichInventoryQuantities($products, $warehouseId);
+        $this->enrichInventoryQuantities($products, $warehouseId, $bomWarehouseId);
         $productIds = $products->pluck('id')->all();
         $pricesByProductUnit = ProductPrice::query()
             ->whereIn('product_id', $productIds)

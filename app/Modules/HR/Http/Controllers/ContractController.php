@@ -13,6 +13,8 @@ use App\Modules\HR\Http\Requests\Contract\StoreContractRequest;
 use App\Modules\HR\Http\Requests\Contract\UpdateContractRequest;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 
 class ContractController extends Controller
@@ -24,7 +26,7 @@ class ContractController extends Controller
 
     public function index(Request $request): JsonResponse
     {
-        $query = Contract::with(['employee', 'salaryStructure', 'overtimePolicy', 'payGroup', 'workingSchedule']);
+        $query = Contract::with(['employee', 'salaryStructure', 'overtimePolicy', 'payGroup', 'workingSchedule', 'customSalaryRules.salaryRule']);
 
         // البحث باسم الموظف أو كوده الوظيفي
         if ($request->filled('search')) {
@@ -91,44 +93,60 @@ class ContractController extends Controller
     public function store(StoreContractRequest $request): JsonResponse
     {
         $data = $request->validated();
+        $customRules = $data['custom_salary_rules'] ?? [];
+        $contractData = Arr::except($data, ['custom_salary_rules']);
 
         if ($request->hasFile('attachment')) {
-            $data['attachment_path'] = $request->file('attachment')->store('contracts', 'public');
+            $contractData['attachment_path'] = $request->file('attachment')->store('contracts', 'public');
         }
 
-        Contract::where('employee_id', $data['employee_id'])
+        $contract = DB::transaction(function () use ($contractData, $customRules): Contract {
+            Contract::where('employee_id', $contractData['employee_id'])
                 ->where('is_active', true)
                 ->update(['is_active' => false, 'end_date' => now()]);
 
-        $contract = Contract::create(array_merge($data, ['is_active' => true]));
+            $created = Contract::create(array_merge($contractData, ['is_active' => true]));
+            $this->syncCustomSalaryRules($created, $customRules);
+
+            return $created;
+        });
 
         return response()->json([
             'message' => 'تم إنشاء العقد وتفعيله بنجاح',
-            'data' => new ContractResource($contract->load(['employee', 'salaryStructure', 'overtimePolicy', 'payGroup', 'workingSchedule'])),
+            'data' => new ContractResource($contract->load(['employee', 'salaryStructure', 'overtimePolicy', 'payGroup', 'workingSchedule', 'customSalaryRules.salaryRule'])),
         ], 201);
     }
 
     public function show(Contract $contract): JsonResponse
     {
-        return response()->json(new ContractResource($contract->load(['employee', 'salaryStructure', 'overtimePolicy', 'payGroup', 'workingSchedule'])));
+        return response()->json(new ContractResource($contract->load(['employee', 'salaryStructure', 'overtimePolicy', 'payGroup', 'workingSchedule', 'customSalaryRules.salaryRule'])));
     }
 
     public function update(UpdateContractRequest $request, Contract $contract): JsonResponse
     {
         $data = $request->validated();
+        $hasCustomRules = array_key_exists('custom_salary_rules', $data);
+        $customRules = $data['custom_salary_rules'] ?? [];
+        $contractData = Arr::except($data, ['custom_salary_rules']);
 
         if ($request->hasFile('attachment')) {
             if ($contract->attachment_path) {
                 Storage::disk('public')->delete($contract->attachment_path);
             }
-            $data['attachment_path'] = $request->file('attachment')->store('contracts', 'public');
+            $contractData['attachment_path'] = $request->file('attachment')->store('contracts', 'public');
         }
 
-        $contract->update($data);
+        DB::transaction(function () use ($contract, $contractData, $hasCustomRules, $customRules): void {
+            $contract->update($contractData);
+
+            if ($hasCustomRules) {
+                $this->syncCustomSalaryRules($contract, $customRules);
+            }
+        });
 
         return response()->json([
             'message' => 'تم تحديث العقد بنجاح',
-            'data' => new ContractResource($contract->load(['employee', 'salaryStructure', 'overtimePolicy', 'payGroup', 'workingSchedule'])),
+            'data' => new ContractResource($contract->load(['employee', 'salaryStructure', 'overtimePolicy', 'payGroup', 'workingSchedule', 'customSalaryRules.salaryRule'])),
         ]);
     }
 
@@ -143,8 +161,27 @@ class ContractController extends Controller
 
         return response()->json([
             'message' => 'تم إنهاء العقد بنجاح',
-            'data' => new ContractResource($contract->load(['employee', 'salaryStructure', 'overtimePolicy', 'payGroup', 'workingSchedule']))
+            'data' => new ContractResource($contract->load(['employee', 'salaryStructure', 'overtimePolicy', 'payGroup', 'workingSchedule', 'customSalaryRules.salaryRule']))
         ]);
+    }
+
+    /**
+     * مزامنة البنود المتكررة المخصصة على مستوى العقد
+     */
+    protected function syncCustomSalaryRules(Contract $contract, array $customRules): void
+    {
+        $contract->customSalaryRules()->delete();
+
+        foreach ($customRules as $item) {
+            $contract->customSalaryRules()->create([
+                'salary_rule_id' => (int) $item['salary_rule_id'],
+                'value'          => (float) $item['value'],
+                'start_date'     => $item['start_date'] ?? null,
+                'end_date'       => $item['end_date'] ?? null,
+                'is_active'      => array_key_exists('is_active', $item) ? (bool) $item['is_active'] : true,
+                'notes'          => $item['notes'] ?? null,
+            ]);
+        }
     }
 
     public function destroy(Contract $contract): JsonResponse

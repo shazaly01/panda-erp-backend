@@ -4,11 +4,15 @@ declare(strict_types=1);
 
 namespace App\Modules\HR\Services;
 
+use App\Modules\HR\Enums\DeductionStage;
+use App\Modules\HR\Enums\DisbursementMode;
 use App\Modules\HR\Enums\EmployeeStatus;
+use App\Modules\HR\Enums\PaymentMethod;
 use App\Modules\HR\Enums\PayrollRunType;
 use App\Modules\HR\Enums\SalaryRuleCategory;
 use App\Modules\HR\Enums\SalaryRuleType;
 use App\Modules\HR\Models\AttendanceLog;
+use App\Modules\HR\Models\ContractSalaryRule;
 use App\Modules\HR\Models\Employee;
 use App\Modules\HR\Models\LeaveRequest;
 use App\Modules\HR\Models\LoanInstallment;
@@ -16,7 +20,9 @@ use App\Modules\HR\Models\OvertimePolicy;
 use App\Modules\HR\Models\PayPeriod;
 use App\Modules\HR\Models\PayrollInput;
 use App\Modules\HR\Models\Payslip;
+use App\Modules\HR\Models\PayslipSettlement;
 use App\Modules\HR\Models\SalaryRule;
+use App\Modules\HR\Support\SafeFormulaEvaluator;
 use BackedEnum;
 use Carbon\Carbon;
 use Exception;
@@ -54,13 +60,20 @@ class PayrollService
 
         $inputs = [];
 
-        // 1. جلب أقساط السلف المستحقة في هذه الفترة (يشمل الأقساط المرتبطة بالمسير الجاري تعديله إن وجد)
-        $installments = LoanInstallment::whereHas('loan', function ($q) use ($employee): void {
-                $q->where('employee_id', $employee->id)
-                  ->where('status', 'paid_to_employee');
+        // 1. جلب أقساط السلف المستحقة في هذه الفترة (يشمل الأقساط المرتبطة بالمسير الجاري تعديله حتى لو اكتملت السلفة بسببه)
+        $installments = LoanInstallment::whereHas('loan', function ($q) use ($employee, $editingBatchId): void {
+                $q->where('employee_id', $employee->id);
+                if ($editingBatchId !== null) {
+                    $q->whereIn('status', ['paid_to_employee', 'completed']);
+                } else {
+                    $q->where('status', 'paid_to_employee');
+                }
             })
             ->where(function ($q) use ($editingBatchId): void {
-                $q->where('status', 'pending');
+                $q->where(function ($pending) {
+                    $pending->where('status', 'pending')
+                        ->whereHas('loan', fn ($l) => $l->where('status', 'paid_to_employee'));
+                });
                 if ($editingBatchId !== null) {
                     $q->orWhere(function ($sub) use ($editingBatchId): void {
                         $sub->where('status', 'deducted')
@@ -95,7 +108,8 @@ class PayrollService
         $inputs['_LOAN_ITEMS'] = $loanItems;
 
         // 2. جلب كافة المدخلات المتغيرة غير المعالجة (أو المرتبطة بالمسير الجاري تعديله)
-        $payrollInputs = PayrollInput::where('employee_id', $employee->id)
+        $payrollInputs = PayrollInput::with('salaryRule.brackets')
+            ->where('employee_id', $employee->id)
             ->where(function ($q) use ($editingBatchId): void {
                 $q->where('is_processed', false);
                 if ($editingBatchId !== null) {
@@ -108,17 +122,35 @@ class PayrollService
             ->get();
 
         $inputs['_INPUT_ITEMS'] = $payrollInputs->map(fn (PayrollInput $item): array => [
-            'id'     => $item->id,
-            'type'   => $item->type,
-            'amount' => round((float) $item->amount, 2),
-            'date'   => $item->date?->format('Y-m-d'),
-            'reason' => $item->reason,
+            'id'               => $item->id,
+            'salary_rule_id'   => $item->salary_rule_id,
+            'salary_rule_code' => $item->salaryRule?->code,
+            'salary_rule_name' => $item->salaryRule?->name,
+            'type'             => $item->type,
+            'amount'           => round((float) $item->amount, 2),
+            'date'             => $item->date?->format('Y-m-d'),
+            'reason'           => $item->reason,
         ])->values()->all();
 
-        $totalBonus = (float) $payrollInputs->where('type', 'bonus')->sum('amount');
-        $totalVariableAllowance = (float) $payrollInputs->where('type', 'allowance')->sum('amount');
-        $totalPenalty = (float) $payrollInputs->where('type', 'penalty')->sum('amount');
-        $totalVariableDeduction = (float) $payrollInputs->where('type', 'deduction')->sum('amount');
+        // أ) معالجة المدخلات المرتبطة مباشرة بقاعدة راتب محددة (مثل الكشوفات أو أي استقطاع/بدل مخصص لحساب محاسبي مستقل)
+        $linkedInputs = $payrollInputs->filter(fn (PayrollInput $item): bool => $item->salary_rule_id !== null && $item->salaryRule !== null && $item->salaryRule->is_active);
+        $linkedRuleModels = [];
+
+        foreach ($linkedInputs as $linkedItem) {
+            $linkedRule = $linkedItem->salaryRule;
+            $linkedCode = $linkedRule->code;
+            $inputs[$linkedCode] = round((float) ($inputs[$linkedCode] ?? 0.0) + (float) $linkedItem->amount, 2);
+            $linkedRuleModels[$linkedRule->id] = $linkedRule;
+        }
+        $inputs['_LINKED_RULE_MODELS'] = $linkedRuleModels;
+
+        // ب) معالجة المدخلات العامة (التوافق الكامل مع المدخلات غير المربوطة بقاعدة محددة)
+        $genericInputs = $payrollInputs->filter(fn (PayrollInput $item): bool => $item->salary_rule_id === null);
+
+        $totalBonus = (float) $genericInputs->where('type', 'bonus')->sum('amount');
+        $totalVariableAllowance = (float) $genericInputs->where('type', 'allowance')->sum('amount');
+        $totalPenalty = (float) $genericInputs->where('type', 'penalty')->sum('amount');
+        $totalVariableDeduction = (float) $genericInputs->where('type', 'deduction')->sum('amount');
 
         $ruleCodes = $rules->pluck('code')->all();
 
@@ -396,13 +428,75 @@ class PayrollService
             'OVERTIME_AMOUNT'      => round($grossOvertime, 2),
         ], $automatedInputs, $timeEvaluations);
 
+        $linkedRuleModels = $automatedInputs['_LINKED_RULE_MODELS'] ?? [];
+        unset($automatedInputs['_LINKED_RULE_MODELS']);
+
+        // تحميل الشرائح المتدرجة لقواعد الهيكل لمنع استعلامات N+1
+        if ($rules instanceof Collection) {
+            $rules->loadMissing('brackets');
+        }
+
+        // جلب البنود المتكررة المخصصة على مستوى عقد الموظف والسارية خلال هذه الفترة
+        $contractCustomRules = $contract->relationLoaded('customSalaryRules')
+            ? $contract->customSalaryRules->filter(function (ContractSalaryRule $item) use ($startDate, $endDate): bool {
+                if (!$item->is_active) {
+                    return false;
+                }
+                $cStart = $item->start_date?->format('Y-m-d');
+                $cEnd = $item->end_date?->format('Y-m-d');
+                if ($cStart !== null && $cStart > $endDate) {
+                    return false;
+                }
+                if ($cEnd !== null && $cEnd < $startDate) {
+                    return false;
+                }
+                return $item->salaryRule !== null && $item->salaryRule->is_active;
+            })
+            : $contract->customSalaryRules()
+                ->with('salaryRule.brackets')
+                ->effectiveForPeriod($startDate, $endDate)
+                ->get()
+                ->filter(fn (ContractSalaryRule $item): bool => $item->salaryRule !== null && $item->salaryRule->is_active);
+
+        $contractRuleOverrides = [];
+        foreach ($contractCustomRules as $customRule) {
+            $rId = (int) $customRule->salary_rule_id;
+            $contractRuleOverrides[$rId] = round((float) ($contractRuleOverrides[$rId] ?? 0.0) + (float) $customRule->value, 4);
+        }
+
+        // دمج قواعد الهيكل + القواعد المخصصة على العقد + القواعد المرتبطة بالمدخلات المتغيرة (بدون تكرار)
+        $effectiveRules = collect($rules->all());
+        $existingRuleIds = $effectiveRules->pluck('id')->all();
+
+        foreach ($contractCustomRules as $customRule) {
+            $ruleModel = $customRule->salaryRule;
+            if ($ruleModel && !in_array($ruleModel->id, $existingRuleIds, true)) {
+                $effectiveRules->push($ruleModel);
+                $existingRuleIds[] = $ruleModel->id;
+            }
+        }
+
+        foreach ($linkedRuleModels as $linkedRule) {
+            if (!in_array($linkedRule->id, $existingRuleIds, true)) {
+                $effectiveRules->push($linkedRule);
+                $existingRuleIds[] = $linkedRule->id;
+            }
+        }
+
         $lines = [];
         $totalAllowances = 0.0;
+        $totalPreNetDeductions = 0.0;
+        $totalPostNetDeductions = 0.0;
         $totalDeductions = 0.0;
         $totalCompanyContributions = 0.0;
 
-        // 8. تطبيق قواعد هيكل الراتب بالترتيب التسلسلي مع تقريب كل بند لضمان توازن القيد المحاسبي
-        foreach ($rules as $rule) {
+        $context['GROSS'] = 0.0;
+        $context['TOTAL_ALLOWANCES'] = 0.0;
+        $context['PRE_NET_DEDUCTIONS'] = 0.0;
+        $context['NET_BEFORE_POST_DEDUCTIONS'] = 0.0;
+
+        // 8. تطبيق قواعد الراتب بالترتيب التسلسلي مع تقريب كل بند لضمان توازن القيد المحاسبي
+        foreach ($effectiveRules as $rule) {
             $amount = 0.0;
             $code = $rule->code;
 
@@ -411,36 +505,65 @@ class PayrollService
                 continue;
             }
 
+            $hasContractOverride = array_key_exists((int) $rule->id, $contractRuleOverrides);
+            $contractOverrideValue = $hasContractOverride ? (float) $contractRuleOverrides[(int) $rule->id] : null;
+            $linkedInputValue = isset($linkedRuleModels[$rule->id]) ? (float) ($context[$code] ?? 0.0) : 0.0;
+
             if ($rule->type === SalaryRuleType::Fixed) {
-                $amount = ($code === 'BASIC') ? (float) $context['BASIC'] : (float) $rule->value;
+                if ($code === 'BASIC') {
+                    $amount = (float) $context['BASIC'];
+                } elseif ($hasContractOverride) {
+                    $amount = $contractOverrideValue + $linkedInputValue;
+                } else {
+                    $amount = (float) $rule->value + $linkedInputValue;
+                }
             } elseif ($rule->type === SalaryRuleType::Percentage) {
                 $baseValue = (float) ($context[$rule->percentage_of_code] ?? 0.0);
-                $amount = $baseValue * ((float) $rule->value / 100);
+                $rate = $hasContractOverride ? $contractOverrideValue : (float) $rule->value;
+                $amount = ($baseValue * ($rate / 100.0)) + $linkedInputValue;
             } elseif ($rule->type === SalaryRuleType::Formula) {
-                $amount = $this->evaluateFormula($rule->formula_expression, $context, $code);
+                $amount = $this->evaluateFormula($rule->formula_expression, $context, $code) + $linkedInputValue;
             } elseif ($rule->type === SalaryRuleType::Input) {
-                $amount = (float) ($context[$code] ?? 0.0);
+                $amount = (float) ($context[$code] ?? 0.0) + ($contractOverrideValue ?? 0.0);
+            } elseif ($rule->type === SalaryRuleType::Bracket) {
+                $amount = $this->evaluateBrackets($rule, $context) + $linkedInputValue;
             }
 
             $roundedAmount = round((float) $amount, 2);
             $context[$code] = $roundedAmount;
 
+            $stage = ($rule->category === SalaryRuleCategory::Deduction)
+                ? ($rule->deduction_stage ?? DeductionStage::PreNet)
+                : null;
+
             if ($roundedAmount > 0) {
                 if ($rule->category === SalaryRuleCategory::Allowance) {
                     $totalAllowances = round($totalAllowances + $roundedAmount, 2);
                 } elseif ($rule->category === SalaryRuleCategory::Deduction) {
-                    $totalDeductions = round($totalDeductions + $roundedAmount, 2);
+                    if ($stage === DeductionStage::PostNet) {
+                        $totalPostNetDeductions = round($totalPostNetDeductions + $roundedAmount, 2);
+                    } else {
+                        $totalPreNetDeductions = round($totalPreNetDeductions + $roundedAmount, 2);
+                    }
+                    $totalDeductions = round($totalPreNetDeductions + $totalPostNetDeductions, 2);
                 } elseif ($rule->category === SalaryRuleCategory::CompanyContribution) {
                     $totalCompanyContributions = round($totalCompanyContributions + $roundedAmount, 2);
                 }
 
                 $lines[] = [
-                    'code'     => $code,
-                    'name'     => $rule->name,
-                    'category' => $rule->category->value,
-                    'amount'   => $roundedAmount,
+                    'code'            => $code,
+                    'name'            => $rule->name,
+                    'category'        => $rule->category->value,
+                    'deduction_stage' => $stage?->value,
+                    'amount'          => $roundedAmount,
                 ];
             }
+
+            // تحديث المتغيرات التجميعية الحية في السياق بعد كل قاعدة لإتاحتها للقواعد اللاحقة
+            $context['GROSS'] = $totalAllowances;
+            $context['TOTAL_ALLOWANCES'] = $totalAllowances;
+            $context['PRE_NET_DEDUCTIONS'] = $totalPreNetDeductions;
+            $context['NET_BEFORE_POST_DEDUCTIONS'] = round($totalAllowances - $totalPreNetDeductions, 2);
         }
 
         // إدراج بند استقطاع ضريبة الإضافي تلقائياً فقط إذا وُجدت ضريبة مستحقة وكانت القاعدة مهيأة محاسبياً
@@ -449,29 +572,38 @@ class PayrollService
                 ->where('is_active', true)
                 ->first();
 
-            if (!$taxRule || !$taxRule->account_mapping_key) {
-                throw new Exception("يوجد استقطاع ضريبة إضافي مستحق ({$overtimeTax})، ولكن قاعدة الراتب (OVERTIME_TAX) غير معرفة أو غير مربوطة محاسبياً!");
+            if (!$taxRule || (!$taxRule->account_id && !$taxRule->account_mapping_key)) {
+                throw new Exception("يوجد استقطاع ضريبة إضافي مستحق ({$overtimeTax})، ولكن قاعدة الراتب (OVERTIME_TAX) غير معرفة أو غير مربوطة بحساب محاسبي!");
             }
 
             $roundedTax = round($overtimeTax, 2);
-            $totalDeductions = round($totalDeductions + $roundedTax, 2);
+            $taxStage = $taxRule->deduction_stage ?? DeductionStage::PreNet;
+            if ($taxStage === DeductionStage::PostNet) {
+                $totalPostNetDeductions = round($totalPostNetDeductions + $roundedTax, 2);
+            } else {
+                $totalPreNetDeductions = round($totalPreNetDeductions + $roundedTax, 2);
+            }
+            $totalDeductions = round($totalPreNetDeductions + $totalPostNetDeductions, 2);
+
             $lines[] = [
-                'code'     => 'OVERTIME_TAX',
-                'name'     => $taxRule->name ?: "ضريبة كسب العمل الإضافي ({$configuredTaxRate}%)",
-                'category' => SalaryRuleCategory::Deduction->value,
-                'amount'   => $roundedTax,
+                'code'            => 'OVERTIME_TAX',
+                'name'            => $taxRule->name ?: "ضريبة كسب العمل الإضافي ({$configuredTaxRate}%)",
+                'category'        => SalaryRuleCategory::Deduction->value,
+                'deduction_stage' => $taxStage->value,
+                'amount'          => $roundedTax,
             ];
         }
 
+        $netBeforePostDeductions = round($totalAllowances - $totalPreNetDeductions, 2);
         $netSalary = round($totalAllowances - $totalDeductions, 2);
 
         // جلب بيانات الصرف والمديونية المتراكمة للموظف لتعزيز الشفافية
         $existingPayslip = $editingBatchId !== null
-            ? Payslip::with('batch:id,disbursement_percentage')
+            ? Payslip::with('batch:id,disbursement_percentage,disbursement_mode')
                 ->where('payroll_batch_id', $editingBatchId)
                 ->where('employee_id', $employee->id)
                 ->first()
-            : Payslip::with('batch:id,disbursement_percentage')
+            : Payslip::with('batch:id,disbursement_percentage,disbursement_mode')
                 ->where('employee_id', $employee->id)
                 ->whereHas('batch', function ($q) use ($period, $runType): void {
                     $q->where('status', 'posted')
@@ -485,25 +617,55 @@ class PayrollService
             ->whereHas('batch', fn ($q) => $q->where('status', 'posted'))
             ->sum('remaining_amount');
 
+        // عند تعديل مسير قائم، نعيد احتساب التسويات التي نفذها هذا المسير على القسائم الأقدم للوصول للرصيد الافتتاحي الحقيقي
+        if ($editingBatchId !== null) {
+            $settledByEditingBatch = (float) PayslipSettlement::where('source_batch_id', $editingBatchId)
+                ->where('employee_id', $employee->id)
+                ->sum('amount');
+            $previousUnpaidBalance = round($previousUnpaidBalance + $settledByEditingBatch, 2);
+        }
+
+        $paymentMethod = $employee->payment_method instanceof PaymentMethod
+            ? $employee->payment_method->value
+            : (string) ($employee->payment_method ?? PaymentMethod::Bank->value);
+
+        $totalDueWithArrears = round($netSalary + $previousUnpaidBalance, 2);
+
         $disbursementInfo = [
-            'disbursement_percentage'   => $existingPayslip?->batch?->disbursement_percentage !== null
+            'disbursement_percentage' => $existingPayslip?->batch?->disbursement_percentage !== null
                 ? (float) $existingPayslip->batch->disbursement_percentage
                 : 100.00,
-            'paid_amount'               => $existingPayslip ? (float) $existingPayslip->paid_amount : $netSalary,
-            'remaining_amount'          => $existingPayslip ? (float) $existingPayslip->remaining_amount : 0.00,
-            'previous_unpaid_balance'   => round($previousUnpaidBalance, 2),
+            'disbursement_mode'       => $existingPayslip?->batch?->disbursement_mode instanceof DisbursementMode
+                ? $existingPayslip->batch->disbursement_mode->value
+                : DisbursementMode::CurrentFirst->value,
+            'payment_method'          => $existingPayslip?->payment_method instanceof PaymentMethod
+                ? $existingPayslip->payment_method->value
+                : $paymentMethod,
+            'paid_amount'             => $existingPayslip ? (float) $existingPayslip->paid_amount : $netSalary,
+            'paid_for_current'        => $existingPayslip ? (float) $existingPayslip->paid_for_current : $netSalary,
+            'paid_for_arrears'        => $existingPayslip ? (float) $existingPayslip->paid_for_arrears : 0.00,
+            'remaining_amount'        => $existingPayslip ? (float) $existingPayslip->remaining_amount : 0.00,
+            'previous_unpaid_balance' => round($previousUnpaidBalance, 2),
+            'total_due_with_arrears'  => $totalDueWithArrears,
+            'closing_unpaid_balance'  => $existingPayslip
+                ? (float) $existingPayslip->closing_unpaid_balance
+                : round($previousUnpaidBalance, 2),
         ];
 
         // 9. إخراج النتيجة النهائية للقسيمة
         return [
             'employee_name'  => $employee->full_name,
+            'payment_method' => $paymentMethod,
             'period'         => "{$startDate} to {$endDate}",
             'contract_basic' => $basicSalary,
             'run_type'       => $runType->label(),
             'lines'          => $lines,
             'totals'         => [
                 'total_allowances'            => round($totalAllowances, 2),
+                'total_pre_net_deductions'    => round($totalPreNetDeductions, 2),
+                'total_post_net_deductions'   => round($totalPostNetDeductions, 2),
                 'total_deductions'            => round($totalDeductions, 2),
+                'net_before_post_deductions'  => $netBeforePostDeductions,
                 'total_company_contributions' => round($totalCompanyContributions, 2),
                 'net_salary'                  => $netSalary,
             ],
@@ -521,7 +683,55 @@ class PayrollService
     }
 
     /**
-     * معالجة الصيغ الرياضية بأمان ووضوح عند وجود خطأ في الصياغة
+     * احتساب قواعد الشرائح المتدرجة (مثل شرائح ضريبة الدخل وحد الإعفاء الضريبي)
+     */
+    protected function evaluateBrackets(SalaryRule $rule, array $context): float
+    {
+        // تحديد وعاء الاحتساب المرن: معادلة (مثل BASIC - GOSI) أو كود بند (مثل GROSS) أو BASIC افتراضياً
+        if (!empty($rule->formula_expression)) {
+            $base = $this->evaluateFormula($rule->formula_expression, $context, $rule->code);
+        } elseif (!empty($rule->percentage_of_code)) {
+            $base = (float) ($context[$rule->percentage_of_code] ?? 0.0);
+        } else {
+            $base = (float) ($context['BASIC'] ?? 0.0);
+        }
+
+        if ($base <= 0.0) {
+            return 0.0;
+        }
+
+        $brackets = $rule->relationLoaded('brackets')
+            ? $rule->brackets
+            : $rule->brackets()->get();
+
+        if ($brackets->isEmpty()) {
+            return 0.0;
+        }
+
+        $total = 0.0;
+        foreach ($brackets as $bracket) {
+            $min = (float) $bracket->min_amount;
+            $max = $bracket->max_amount !== null ? (float) $bracket->max_amount : null;
+            $rate = (float) $bracket->rate;
+            $fixed = (float) $bracket->fixed_amount;
+
+            if ($base <= $min) {
+                continue;
+            }
+
+            $upper = ($max !== null) ? min($base, $max) : $base;
+            $slice = max(0.0, $upper - $min);
+
+            if ($slice > 0.0) {
+                $total += ($slice * ($rate / 100.0)) + $fixed;
+            }
+        }
+
+        return round($total, 2);
+    }
+
+    /**
+     * معالجة الصيغ الرياضية والشرطية بأمان تام (بدون eval) مع دعم IF / MAX / MIN / ROUND / ABS
      */
     protected function evaluateFormula(?string $formula, array $context, string $ruleCode = ''): float
     {
@@ -529,45 +739,10 @@ class PayrollService
             return 0.0;
         }
 
-        // تصفية السياق للاحتفاظ بالقيم الرقمية فقط ومنع حقن قيم منطقية كنصوص فارغة
-        $numericContext = [];
-        foreach ($context as $code => $value) {
-            if (is_bool($value)) {
-                $numericContext[$code] = $value ? '1' : '0';
-            } elseif (is_int($value) || is_float($value) || is_numeric($value)) {
-                $formatted = rtrim(rtrim(number_format((float) $value, 6, '.', ''), '0'), '.');
-                $numericContext[$code] = ($formatted === '' || $formatted === '-') ? '0' : $formatted;
-            }
-        }
-
-        // ترتيب المفاتيح من الأطول للأقصر لتجنب الاستبدال الجزئي الخاطئ
-        uksort($numericContext, static fn (string $a, string $b): int => strlen($b) - strlen($a));
-
-        $mathString = $formula;
-        foreach ($numericContext as $code => $value) {
-            $mathString = str_replace($code, $value, $mathString);
-        }
-
-        // حذف المسافات وتوحيد الإشارات المتتالية
-        $mathString = str_replace(' ', '', $mathString);
-        $mathString = str_replace(['--', '+-', '-+', '++'], ['+', '-', '-', '+'], $mathString);
-
-        // الحماية من القسمة على صفر
-        if (preg_match('/\/0(\.0+)?(?!\d)/', $mathString)) {
-            return 0.0;
-        }
-
-        // التحقق الصارم من أن السلسلة تحتوي على أرقام وعمليات حسابية فقط
-        if (!preg_match('/^[\d\.\+\-\*\/\(\)]+$/', $mathString)) {
-            throw new Exception("خطأ في صيغة المعادلة الرياضية لقاعدة الراتب ({$ruleCode}): تحتوي على رموز أو متغيرات غير معرفة [{$formula}]");
-        }
-
         try {
-            $result = eval("return ({$mathString});");
-
-            return is_numeric($result) ? (float) $result : 0.0;
+            return (new SafeFormulaEvaluator())->evaluate($formula, $context, $ruleCode);
         } catch (Throwable $e) {
-            throw new Exception("تعذر احتساب المعادلة الرياضية لقاعدة الراتب ({$ruleCode}): {$e->getMessage()}");
+            throw new Exception($e->getMessage());
         }
     }
 

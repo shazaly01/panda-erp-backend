@@ -132,7 +132,7 @@ class EmployeeController extends Controller
         $transactions = \Illuminate\Support\Facades\DB::table('journal_entry_details')
             ->join('journal_entries', 'journal_entry_details.journal_entry_id', '=', 'journal_entries.id')
             ->where('journal_entries.status', 'posted')
-            ->where('journal_entry_details.party_type', 'employee')
+            ->whereIn('journal_entry_details.party_type', [\App\Modules\HR\Models\Employee::class, 'employee'])
             ->where('journal_entry_details.party_id', (string)$employee->id)
             ->select(
                 'journal_entries.date',

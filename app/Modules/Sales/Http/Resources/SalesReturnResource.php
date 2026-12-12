@@ -57,11 +57,15 @@ class SalesReturnResource extends JsonResource
             'notes' => $this->notes,
             'creator' => [
                 'id' => $this->created_by,
-                'name' => $this->creator?->name,
+                'name' => $this->creator?->full_name ?: $this->creator?->username,
+                'full_name' => $this->creator?->full_name,
+                'username' => $this->creator?->username,
             ],
             'updater' => [
                 'id' => $this->updated_by,
-                'name' => $this->updater?->name,
+                'name' => $this->updater?->full_name ?: $this->updater?->username,
+                'full_name' => $this->updater?->full_name,
+                'username' => $this->updater?->username,
             ],
             'items' => SalesReturnItemResource::collection($this->whenLoaded('items')),
             'refund_payments' => SalesReturnPaymentResource::collection($this->whenLoaded('refundPayments')),

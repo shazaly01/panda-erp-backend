@@ -109,4 +109,16 @@ class PosShiftController extends Controller
             'data' => $totals,
         ], Response::HTTP_OK);
     }
+
+    public function salesBreakdown(PosShift $posShift): JsonResponse
+    {
+        $this->authorize('view', $posShift);
+
+        $breakdown = $this->posShiftService->getShiftSalesBreakdown($posShift);
+
+        return response()->json([
+            'message' => 'تم استخراج تفصيل مبيعات الوردية حسب التصنيف والأصناف بنجاح.',
+            'data' => $breakdown,
+        ], Response::HTTP_OK);
+    }
 }

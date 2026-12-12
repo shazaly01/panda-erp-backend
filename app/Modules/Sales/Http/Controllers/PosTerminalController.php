@@ -31,7 +31,7 @@ class PosTerminalController extends Controller
 
         $query = PosTerminal::query()
             ->with($this->terminalRelations())
-            ->withCount(['shifts', 'openShifts']);
+            ->withCount(['shifts', 'openShifts', 'tables']);
 
         if ($request->filled('search')) {
             $search = (string) $request->input('search');
@@ -133,7 +133,7 @@ class PosTerminalController extends Controller
             'updated_by' => $userId,
         ]);
 
-        $terminal->load($this->terminalRelations())->loadCount(['shifts', 'openShifts']);
+        $terminal->load($this->terminalRelations())->loadCount(['shifts', 'openShifts', 'tables']);
 
         return (new PosTerminalResource($terminal))
             ->response()
@@ -144,7 +144,7 @@ class PosTerminalController extends Controller
     {
         $this->authorize('view', $posTerminal);
 
-        $posTerminal->load($this->terminalRelations())->loadCount(['shifts', 'openShifts']);
+        $posTerminal->load($this->terminalRelations())->loadCount(['shifts', 'openShifts', 'tables']);
 
         return (new PosTerminalResource($posTerminal))->response();
     }
@@ -157,7 +157,7 @@ class PosTerminalController extends Controller
         $data['updated_by'] = (int) $request->user()->id;
 
         $posTerminal->update($data);
-        $posTerminal->refresh()->load($this->terminalRelations())->loadCount(['shifts', 'openShifts']);
+        $posTerminal->refresh()->load($this->terminalRelations())->loadCount(['shifts', 'openShifts', 'tables']);
 
         return (new PosTerminalResource($posTerminal))->response();
     }
@@ -196,7 +196,8 @@ class PosTerminalController extends Controller
             allowedCategoryIds: $posTerminal->getNormalizedAllowedCategoryIds(),
             categoryId: $categoryId,
             search: $search,
-            limit: $limit
+            limit: $limit,
+            bomWarehouseId: $posTerminal->getEffectiveBomWarehouseId()
         );
 
         $posTerminal->load($this->terminalRelations());
@@ -248,7 +249,8 @@ class PosTerminalController extends Controller
             limit: $limit,
             categoryIds: $posTerminal->getNormalizedAllowedCategoryIds(),
             canBeSold: true,
-            canBePurchased: null
+            canBePurchased: null,
+            bomWarehouseId: $posTerminal->getEffectiveBomWarehouseId()
         );
 
         return response()->json([
@@ -291,9 +293,15 @@ class PosTerminalController extends Controller
             'aliases' => $product->aliases,
             'type' => $product->type,
             'inventory_policy' => $product->inventory_policy,
+            'effective_inventory_policy' => $product->effectiveInventoryPolicy(),
             'tracking_type' => $product->tracking_type,
             'resolved_price' => (float) ($product->resolved_price ?? 0.0),
-            'available_quantity' => (float) ($product->available_quantity ?? 0.0),
+            'available_quantity' => $product->skipsStockTracking()
+                ? null
+                : (float) ($product->available_quantity ?? 0.0),
+            'producible_quantity' => ($product->producible_quantity ?? null) !== null
+                ? (float) $product->producible_quantity
+                : null,
             'cylinders_count' => $product->cylinders_count,
             'scanned_quantity' => (float) ($product->scanned_quantity ?? 1.0),
             'matched_barcode' => $product->matched_barcode,
@@ -355,6 +363,7 @@ class PosTerminalController extends Controller
     {
         return [
             'warehouse',
+            'bomWarehouse',
             'costCenter',
             'priceList',
             'box',

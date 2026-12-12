@@ -16,13 +16,14 @@ class StorePayrollInputRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'employee_id' => ['required', 'exists:employees,id'],
+            'employee_id'    => ['required', 'exists:employees,id'],
+            'salary_rule_id' => ['nullable', 'integer', 'exists:salary_rules,id'],
 
             // حصر الأنواع المسموحة فقط لتجنب أي إدخال عشوائي يكسر مسير الرواتب
             'type' => ['required', 'in:bonus,penalty,allowance,deduction'],
 
             // المبلغ يجب أن يكون رقمياً وأكبر من صفر (حتى الخصم يُكتب كرقم موجب، والنظام يطرحه)
-            'amount' => ['required', 'numeric', 'min:1'],
+            'amount' => ['required', 'numeric', 'min:0.01'],
 
             'date' => ['required', 'date'],
 

@@ -32,6 +32,18 @@ class PosTerminal extends Model
         self::UI_MODE_TOUCH_MENU,
     ];
 
+    public const STOCK_MODE_STRICT = 'strict';
+
+    public const STOCK_MODE_ALLOW_BOM_NEGATIVE = 'allow_bom_negative';
+
+    public const STOCK_MODE_ALLOW_ALL_NEGATIVE = 'allow_all_negative';
+
+    public const STOCK_ENFORCEMENT_MODES = [
+        self::STOCK_MODE_STRICT,
+        self::STOCK_MODE_ALLOW_BOM_NEGATIVE,
+        self::STOCK_MODE_ALLOW_ALL_NEGATIVE,
+    ];
+
     protected $table = 'pos_terminals';
 
     protected $fillable = [
@@ -39,6 +51,7 @@ class PosTerminal extends Model
         'name',
         'branch_id',
         'warehouse_id',
+        'bom_warehouse_id',
         'cost_center_id',
         'price_list_id',
         'box_id',
@@ -56,6 +69,7 @@ class PosTerminal extends Model
     protected $casts = [
         'branch_id' => 'integer',
         'warehouse_id' => 'integer',
+        'bom_warehouse_id' => 'integer',
         'cost_center_id' => 'integer',
         'price_list_id' => 'integer',
         'box_id' => 'integer',
@@ -126,6 +140,9 @@ class PosTerminal extends Model
     public function getEffectiveSettings(): array
     {
         $isTouchMenu = $this->ui_mode === self::UI_MODE_TOUCH_MENU;
+        $defaultStockMode = $isTouchMenu
+            ? self::STOCK_MODE_ALLOW_BOM_NEGATIVE
+            : self::STOCK_MODE_STRICT;
 
         $defaults = [
             'enable_order_types' => $isTouchMenu,
@@ -134,11 +151,33 @@ class PosTerminal extends Model
             'enable_delivery_fee' => $isTouchMenu,
             'enable_quick_items' => ! $isTouchMenu,
             'auto_print_receipt' => true,
+            'stock_enforcement_mode' => $defaultStockMode,
         ];
 
         $custom = is_array($this->settings) ? $this->settings : [];
+        $merged = array_merge($defaults, $custom);
 
-        return array_merge($defaults, $custom);
+        if (! in_array($merged['stock_enforcement_mode'] ?? null, self::STOCK_ENFORCEMENT_MODES, true)) {
+            $merged['stock_enforcement_mode'] = $defaultStockMode;
+        }
+
+        return $merged;
+    }
+
+    /**
+     * إرجاع سياسة الرقابة المخزنية الفعلية المطبقة على مبيعات هذه النقطة
+     */
+    public function getStockEnforcementMode(): string
+    {
+        return (string) ($this->getEffectiveSettings()['stock_enforcement_mode'] ?? self::STOCK_MODE_STRICT);
+    }
+
+    /**
+     * إرجاع معرف المستودع المعتمد لخصم مكونات الوصفات (BOM) (افتراضياً مستودع النقطة نفسه)
+     */
+    public function getEffectiveBomWarehouseId(): int
+    {
+        return (int) ($this->bom_warehouse_id ?: $this->warehouse_id);
     }
 
     // ============================================
@@ -148,6 +187,11 @@ class PosTerminal extends Model
     public function warehouse(): BelongsTo
     {
         return $this->belongsTo(Warehouse::class, 'warehouse_id');
+    }
+
+    public function bomWarehouse(): BelongsTo
+    {
+        return $this->belongsTo(Warehouse::class, 'bom_warehouse_id');
     }
 
     public function costCenter(): BelongsTo
@@ -178,6 +222,21 @@ class PosTerminal extends Model
     public function shifts(): HasMany
     {
         return $this->hasMany(PosShift::class, 'pos_terminal_id');
+    }
+
+    public function tables(): HasMany
+    {
+        return $this->hasMany(PosTable::class, 'pos_terminal_id')
+            ->orderBy('sort_order')
+            ->orderBy('id');
+    }
+
+    public function activeTables(): HasMany
+    {
+        return $this->hasMany(PosTable::class, 'pos_terminal_id')
+            ->where('is_active', true)
+            ->orderBy('sort_order')
+            ->orderBy('id');
     }
 
     public function openShifts(): HasMany

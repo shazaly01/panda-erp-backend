@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Modules\Inventory\Http\Requests\Products;
 
+use App\Modules\Inventory\Models\Product;
 use App\Modules\Inventory\Models\ProductUnit;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
@@ -153,13 +154,13 @@ class UpdateProductRequest extends FormRequest
                 'sometimes',
                 'required',
                 'string',
-                Rule::in(['storable', 'raw_material', 'composite', 'service']),
+                Rule::in(Product::TYPES),
             ],
             'inventory_policy' => [
                 'sometimes',
                 'required',
                 'string',
-                Rule::in(['direct_deduction', 'auto_deduct_bom_on_sale', 'production_order_required']),
+                Rule::in(Product::INVENTORY_POLICIES),
             ],
             'tracking_type' => [
                 'sometimes',
@@ -231,7 +232,7 @@ class UpdateProductRequest extends FormRequest
             'reorder_rules.*.is_active' => ['sometimes', 'boolean'],
 
             // قواعد التحقق لمكونات قائمة التجميع الافتراضية (BOM) للأصناف التجميعية
-            'bom_items' => ['required_if:type,composite', 'nullable', 'array'],
+            'bom_items' => ['nullable', 'array'],
             'bom_items.*.raw_material_id' => [
                 'required_with:bom_items',
                 'integer',
@@ -318,17 +319,46 @@ class UpdateProductRequest extends FormRequest
 
             $product = $this->route('product');
             $productId = is_object($product) ? (int) $product->id : (int) $product;
-            $effectiveType = $this->input('type') ?? ($product?->type);
+            $effectiveType = (string) ($this->input('type') ?? ($product?->type ?? Product::TYPE_STORABLE));
+            $effectivePolicy = $effectiveType === Product::TYPE_SERVICE
+                ? Product::POLICY_NO_STOCK_DEDUCTION
+                : (string) ($this->input('inventory_policy') ?? ($product?->inventory_policy ?? Product::POLICY_DIRECT_DEDUCTION));
 
-            if ($effectiveType === 'composite' && ($this->has('bom_items') || $this->input('type') === 'composite')) {
-                $bomItems = $this->input('bom_items', []);
-                if (!is_array($bomItems) || count($bomItems) < 1) {
-                    $validator->errors()->add('bom_items', 'يجب إضافة مادة خام واحدة على الأقل للصنف التجميعي (BOM).');
+            if ($effectivePolicy === Product::POLICY_AUTO_DEDUCT_BOM && $effectiveType !== Product::TYPE_COMPOSITE) {
+                $validator->errors()->add(
+                    'inventory_policy',
+                    'سياسة خصم مكونات الوصفة تلقائياً (BOM) متاحة فقط للأصناف المُحضّرة / التجميعية (composite).'
+                );
+                return;
+            }
+
+            $bomItems = $this->input('bom_items', []);
+            if ($effectivePolicy === Product::POLICY_AUTO_DEDUCT_BOM) {
+                $hasSubmittedBom = $this->has('bom_items');
+                $hasExistingActiveBom = is_object($product)
+                    ? $product->boms()->where('is_active', true)->whereHas('items')->exists()
+                    : false;
+
+                if ($hasSubmittedBom && (! is_array($bomItems) || count($bomItems) < 1)) {
+                    $validator->errors()->add(
+                        'bom_items',
+                        'يجب إضافة مادة خام واحدة على الأقل عند اختيار سياسة خصم مكونات الوصفة تلقائياً (BOM).'
+                    );
                     return;
                 }
 
+                if (! $hasSubmittedBom && ! $hasExistingActiveBom) {
+                    $validator->errors()->add(
+                        'bom_items',
+                        'يجب إضافة مادة خام واحدة على الأقل عند اختيار سياسة خصم مكونات الوصفة تلقائياً (BOM).'
+                    );
+                    return;
+                }
+            }
+
+            if ($effectiveType === Product::TYPE_COMPOSITE && is_array($bomItems) && count($bomItems) > 0) {
                 foreach ($bomItems as $index => $item) {
-                    if (!empty($item['raw_material_id'])) {
+                    if (! empty($item['raw_material_id'])) {
                         if ((int) $item['raw_material_id'] === $productId) {
                             $validator->errors()->add(
                                 "bom_items.{$index}.raw_material_id",
@@ -336,13 +366,13 @@ class UpdateProductRequest extends FormRequest
                             );
                         }
 
-                        if (!empty($item['product_unit_id'])) {
+                        if (! empty($item['product_unit_id'])) {
                             $unitBelongsToProduct = ProductUnit::query()
                                 ->where('id', (int) $item['product_unit_id'])
                                 ->where('product_id', (int) $item['raw_material_id'])
                                 ->exists();
 
-                            if (!$unitBelongsToProduct) {
+                            if (! $unitBelongsToProduct) {
                                 $validator->errors()->add(
                                     "bom_items.{$index}.product_unit_id",
                                     'وحدة القياس المختارة لا تتبع للمادة الخام المحددة في هذا السطر.'

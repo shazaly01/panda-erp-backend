@@ -13,8 +13,15 @@ class PayrollInputService
     /**
      * إضافة حركة مالية متغيرة (حافز، خصم، إلخ) على الموظف
      */
-    public function addInput(Employee $employee, string $type, float $amount, string $date, ?string $reason, int $createdById): PayrollInput
-    {
+    public function addInput(
+        Employee $employee,
+        string $type,
+        float $amount,
+        string $date,
+        ?string $reason,
+        int $createdById,
+        ?int $salaryRuleId = null
+    ): PayrollInput {
         // التحقق من نوع الحركة
         $validTypes = ['bonus', 'penalty', 'allowance', 'deduction'];
         if (!in_array($type, $validTypes)) {
@@ -27,13 +34,14 @@ class PayrollInputService
 
         // تسجيل الحركة
         return PayrollInput::create([
-            'employee_id' => $employee->id,
-            'type' => $type,
-            'amount' => $amount,
-            'date' => $date,
-            'reason' => $reason,
-            'is_processed' => false, // لم تدخل في مسير الرواتب بعد
-            'created_by' => $createdById,
+            'employee_id'    => $employee->id,
+            'salary_rule_id' => $salaryRuleId,
+            'type'           => $type,
+            'amount'         => $amount,
+            'date'           => $date,
+            'reason'         => $reason,
+            'is_processed'   => false, // لم تدخل في مسير الرواتب بعد
+            'created_by'     => $createdById,
         ]);
     }
 }

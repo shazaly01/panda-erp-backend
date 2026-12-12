@@ -103,7 +103,7 @@ class JournalEntryService
             ]);
         }
 
-        if ($entry->source !== 'hr_payroll') {
+        if ($entry->source !== EntrySource::Payroll) {
             throw ValidationException::withMessages([
                 'source' => ['هذا الإجراء مخصص لتحديث قيود مسيرات الرواتب فقط.'],
             ]);

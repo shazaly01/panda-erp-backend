@@ -26,11 +26,18 @@ class PosProductResource extends JsonResource
             'sku' => $this->sku,
             'image_url' => $this->relationLoaded('image') ? $this->image?->url : null,
             'type' => $this->type,
+            'inventory_policy' => $this->inventory_policy,
+            'effective_inventory_policy' => $this->effectiveInventoryPolicy(),
             'tracking_type' => $this->tracking_type,
             'matched_barcode' => $this->matched_barcode ?? null,
             'is_weight_barcode' => (bool) ($this->is_weight_barcode ?? false),
             'scanned_quantity' => (float) ($this->scanned_quantity ?? 1.0000),
-            'available_quantity' => (float) ($this->available_quantity ?? 0.0000),
+            'available_quantity' => $this->skipsStockTracking()
+                ? null
+                : (float) ($this->available_quantity ?? 0.0000),
+            'producible_quantity' => ($this->producible_quantity ?? null) !== null
+                ? (float) $this->producible_quantity
+                : null,
 
             // نطاق الكميات التي جهّزتها ProductService؛ null يعني جميع المخازن
             // عند تحميل الكميات، ولا نفترض مخزناً من المستند أو من طلب العرض.

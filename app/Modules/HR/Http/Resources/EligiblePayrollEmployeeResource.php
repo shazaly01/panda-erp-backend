@@ -21,6 +21,7 @@ class EligiblePayrollEmployeeResource extends JsonResource
             'full_name'       => $this->full_name,
             'employee_number' => $this->employee_number,
             'status'          => $this->resolveStatus(),
+            'payment_method'  => $this->payment_method instanceof \BackedEnum ? $this->payment_method->value : ($this->payment_method ?? 'bank'),
             'basic_salary'    => $contract ? (float) $contract->basic_salary : 0.0,
 
             'department'      => $this->whenLoaded('department', function () {

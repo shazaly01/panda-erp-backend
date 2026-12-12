@@ -5,53 +5,68 @@ declare(strict_types=1);
 namespace App\Modules\HR\Http\Controllers;
 
 use App\Http\Controllers\Controller;
-use App\Modules\HR\Models\Loan;
+use App\Modules\HR\Http\Requests\Loan\DisburseLoanRequest;
 use App\Modules\HR\Http\Requests\Loan\StoreLoanRequest;
 use App\Modules\HR\Http\Requests\Loan\UpdateLoanRequest;
 use App\Modules\HR\Http\Resources\LoanResource;
+use App\Modules\HR\Models\Loan;
 use App\Modules\HR\Services\LoanService;
+use Exception;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Http\Request;
 
 class LoanController extends Controller
 {
-    /**
-     * حقن الخدمة وتفعيل السياسة الموحدة
-     */
     public function __construct(private readonly LoanService $loanService)
     {
-        /**
-         * تفعيل السياسة (LoanPolicy)
-         * - يربط العمليات الأساسية (index, store, show, update, destroy) آلياً
-         * - تأكد أن مسمى المتغير في الراوت هو 'loan'
-         */
         $this->authorizeResource(Loan::class, 'loan');
     }
 
     /**
-     * عرض قائمة السلف
+     * عرض قائمة السلف مع دعم البحث والفلترة وتفاصيل السند وتقدم الأقساط
      */
     public function index(Request $request): AnonymousResourceCollection
     {
-        // تم الفحص تلقائياً عبر LoanPolicy@viewAny
-
         $user = Auth::user();
-        $query = Loan::with(['employee', 'approver']);
+        $query = Loan::with([
+            'employee:id,full_name,employee_number',
+            'approver:id,full_name,username',
+            'voucher:id,number',
+            'installments:id,loan_id,amount,due_month,status,payroll_batch_id',
+        ]);
 
-        // منطق الخدمة الذاتية (ESS)
-        // إذا لم يكن لديه صلاحية العرض العام، يرى سلفه الشخصية فقط
+        // منطق الخدمة الذاتية (ESS): إذا لم يكن لديه صلاحية العرض العام يرى سلفه الشخصية فقط
         if (!$user->can('hr.loans.view') && !$user->can('hr.loans.manage') && $user->employee_id) {
             $query->where('employee_id', $user->employee_id);
         }
 
-        // إمكانية الفلترة حسب الحالة أو الموظف
         if ($request->filled('status')) {
-            $query->where('status', $request->status);
+            $query->where('status', $request->string('status')->toString());
         }
 
-        return LoanResource::collection($query->latest()->paginate(15));
+        if ($request->filled('employee_id')) {
+            $query->where('employee_id', (int) $request->input('employee_id'));
+        }
+
+        if ($request->filled('search')) {
+            $search = trim((string) $request->input('search'));
+            if ($search !== '') {
+                $query->where(function ($q) use ($search): void {
+                    $q->where('reason', 'like', "%{$search}%")
+                        ->orWhereHas('employee', function ($empQ) use ($search): void {
+                            $empQ->where('full_name', 'like', "%{$search}%")
+                                ->orWhere('employee_number', 'like', "%{$search}%");
+                        })
+                        ->orWhereHas('voucher', function ($vQ) use ($search): void {
+                            $vQ->where('number', 'like', "%{$search}%");
+                        });
+                });
+            }
+        }
+
+        return LoanResource::collection($query->latest()->paginate((int) $request->input('per_page', 15)));
     }
 
     /**
@@ -59,28 +74,31 @@ class LoanController extends Controller
      */
     public function store(StoreLoanRequest $request): LoanResource
     {
-        // تم الفحص تلقائياً عبر LoanPolicy@create
-
         $data = $request->validated();
         $user = Auth::user();
 
-        // حماية أمنية لمنع التلاعب بالهوية في الخدمة الذاتية
         if (!$user->can('hr.loans.manage')) {
             $data['employee_id'] = $user->employee_id;
         }
 
         $loan = Loan::create($data);
 
-        return new LoanResource($loan->load('employee'));
+        return new LoanResource($loan->load(['employee:id,full_name,employee_number', 'installments']));
     }
 
     /**
-     * عرض سلفة محددة مع جدول الأقساط
+     * عرض سلفة محددة مع جدول الأقساط وأرقام المسيرات وسند الصرف
      */
     public function show(Loan $loan): LoanResource
     {
-        // تم الفحص تلقائياً عبر LoanPolicy@view
-        return new LoanResource($loan->load(['employee', 'approver', 'installments']));
+        return new LoanResource(
+            $loan->load([
+                'employee:id,full_name,employee_number',
+                'approver:id,full_name,username',
+                'voucher:id,number',
+                'installments.payrollBatch:id,number',
+            ])
+        );
     }
 
     /**
@@ -88,10 +106,9 @@ class LoanController extends Controller
      */
     public function update(UpdateLoanRequest $request, Loan $loan): LoanResource
     {
-        // تم الفحص تلقائياً عبر LoanPolicy@update
         $loan->update($request->validated());
 
-        return new LoanResource($loan->load('employee'));
+        return new LoanResource($loan->load(['employee:id,full_name,employee_number', 'installments']));
     }
 
     /**
@@ -99,55 +116,85 @@ class LoanController extends Controller
      */
     public function destroy(Loan $loan): JsonResponse
     {
-        // تم الفحص تلقائياً عبر LoanPolicy@delete
         $loan->delete();
 
         return response()->json(['message' => 'تم إلغاء طلب السلفة بنجاح.'], 200);
     }
 
     /**
-     * [عملية إدارية]: اعتماد السلفة وتوليد الأقساط
+     * [عملية إدارية]: اعتماد السلفة وتوليد الأقساط آلياً
      */
     public function approve(Loan $loan): JsonResponse
     {
-        // دالة مخصصة، نحميها يدوياً باستخدام السياسة
         $this->authorize('approve', $loan);
 
         try {
-            $this->loanService->approveLoan($loan, Auth::id());
+            $this->loanService->approveLoan($loan, (int) Auth::id());
 
             return response()->json([
                 'message' => 'تم اعتماد السلفة وتوليد جدول الأقساط بنجاح.',
-                'data' => new LoanResource($loan->fresh(['approver', 'installments']))
+                'data'    => new LoanResource(
+                    $loan->fresh([
+                        'employee:id,full_name,employee_number',
+                        'approver:id,full_name,username',
+                        'voucher:id,number',
+                        'installments.payrollBatch:id,number',
+                    ])
+                ),
             ], 200);
-
-        } catch (\Exception $e) {
-            return response()->json(['error' => $e->getMessage()], 422);
+        } catch (Exception $e) {
+            return response()->json(['message' => $e->getMessage(), 'error' => $e->getMessage()], 422);
         }
     }
 
     /**
-     * [عملية مالية]: تأكيد صرف السلفة للموظف
+     * [عملية إدارية]: رفض طلب السلفة المعلق
      */
-    public function markAsPaid(Request $request, Loan $loan): JsonResponse
+    public function reject(Loan $loan): JsonResponse
     {
-        // نستخدم صلاحية الاعتماد أو الصرف المالي
         $this->authorize('approve', $loan);
 
-        $request->validate([
-            'voucher_id' => ['required', 'integer']
-        ]);
-
         try {
-            $this->loanService->markAsPaid($loan, (int) $request->voucher_id);
+            $this->loanService->rejectLoan($loan, (int) Auth::id());
 
             return response()->json([
-                'message' => 'تم تأكيد صرف السلفة وربطها بالسند المحاسبي.',
-                'data' => new LoanResource($loan->fresh())
+                'message' => 'تم رفض طلب السلفة.',
+                'data'    => new LoanResource(
+                    $loan->fresh([
+                        'employee:id,full_name,employee_number',
+                        'approver:id,full_name,username',
+                        'installments',
+                    ])
+                ),
             ], 200);
+        } catch (Exception $e) {
+            return response()->json(['message' => $e->getMessage(), 'error' => $e->getMessage()], 422);
+        }
+    }
 
-        } catch (\Exception $e) {
-            return response()->json(['error' => $e->getMessage()], 422);
+    /**
+     * [عملية مالية]: صرف السلفة للموظف من الخزينة/البنك (بتوليد سند صرف مرحّل تلقائياً) أو ربطها بسند قائم
+     */
+    public function markAsPaid(DisburseLoanRequest $request, Loan $loan): JsonResponse
+    {
+        $this->authorize('approve', $loan);
+
+        try {
+            $this->loanService->markAsPaid($loan, $request->validated());
+
+            return response()->json([
+                'message' => 'تم صرف السلفة للموظف وترحيل سند الصرف المحاسبي بنجاح.',
+                'data'    => new LoanResource(
+                    $loan->fresh([
+                        'employee:id,full_name,employee_number',
+                        'approver:id,full_name,username',
+                        'voucher:id,number',
+                        'installments.payrollBatch:id,number',
+                    ])
+                ),
+            ], 200);
+        } catch (Exception $e) {
+            return response()->json(['message' => $e->getMessage(), 'error' => $e->getMessage()], 422);
         }
     }
 }

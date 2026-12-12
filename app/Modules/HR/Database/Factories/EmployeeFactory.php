@@ -31,7 +31,7 @@ class EmployeeFactory extends Factory
 
             'employee_number' => 'EMP-' . $this->faker->unique()->numerify('####'),
             'join_date' => $this->faker->date(),
-            'status' => EmployeeStatus::Active,
+            'status' => EmployeeStatus::InService,
             'employment_type' => EmploymentType::FullTime,
 
             // سننشئ مستخدماً مرتبطاً بهذا الموظف تلقائياً

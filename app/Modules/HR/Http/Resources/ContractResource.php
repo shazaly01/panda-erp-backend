@@ -58,6 +58,22 @@ class ContractResource extends JsonResource
             'end_date' => $this->end_date?->format('Y-m-d'),
             'is_active' => $this->is_active,
             'attachment_url' => $this->attachment_path ? url('storage/'.$this->attachment_path) : null,
+
+            'custom_salary_rules' => $this->whenLoaded('customSalaryRules', function () {
+                return $this->customSalaryRules->map(fn ($item): array => [
+                    'id'             => $item->id,
+                    'salary_rule_id' => $item->salary_rule_id,
+                    'rule_code'      => $item->salaryRule?->code,
+                    'rule_name'      => $item->salaryRule?->name,
+                    'category'       => $item->salaryRule?->category?->value,
+                    'deduction_stage'=> $item->salaryRule?->deduction_stage?->value ?? 'pre_net',
+                    'value'          => (float) $item->value,
+                    'start_date'     => $item->start_date?->format('Y-m-d'),
+                    'end_date'       => $item->end_date?->format('Y-m-d'),
+                    'is_active'      => (bool) $item->is_active,
+                    'notes'          => $item->notes,
+                ])->values()->all();
+            }),
         ];
     }
 }

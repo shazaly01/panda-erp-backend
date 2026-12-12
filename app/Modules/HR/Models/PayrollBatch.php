@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace App\Modules\HR\Models;
 
 use App\Models\User;
+use App\Modules\Accounting\Models\BankAccount;
+use App\Modules\Accounting\Models\Box;
 use App\Modules\Accounting\Models\JournalEntry;
+use App\Modules\HR\Enums\DisbursementMode;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -25,15 +28,22 @@ class PayrollBatch extends Model
         'status',
         'disbursed_amount',
         'disbursement_percentage',
+        'disbursement_mode',
+        'bank_account_id',
+        'box_id',
         'approved_at',
         'approved_by',
+        'disbursed_at',
         'journal_entry_id',
+        'disbursement_journal_entry_id',
     ];
 
     protected $casts = [
         'disbursed_amount'        => 'decimal:2',
         'disbursement_percentage' => 'decimal:2',
+        'disbursement_mode'       => DisbursementMode::class,
         'approved_at'             => 'datetime',
+        'disbursed_at'            => 'datetime',
     ];
 
     /**
@@ -50,6 +60,38 @@ class PayrollBatch extends Model
     public function journalEntry(): BelongsTo
     {
         return $this->belongsTo(JournalEntry::class, 'journal_entry_id');
+    }
+
+    /**
+     * قيد الصرف المحاسبي المباشر من البنك/الخزينة
+     */
+    public function disbursementJournalEntry(): BelongsTo
+    {
+        return $this->belongsTo(JournalEntry::class, 'disbursement_journal_entry_id');
+    }
+
+    /**
+     * الحساب البنكي المستخدم للصرف (لموظفي التحويل البنكي)
+     */
+    public function bankAccount(): BelongsTo
+    {
+        return $this->belongsTo(BankAccount::class, 'bank_account_id');
+    }
+
+    /**
+     * الخزينة المستخدمة للصرف (لموظفي الكاش)
+     */
+    public function box(): BelongsTo
+    {
+        return $this->belongsTo(Box::class, 'box_id');
+    }
+
+    /**
+     * تسويات متأخرات الأشهر السابقة المنفذة ضمن هذا المسير
+     */
+    public function settlements(): HasMany
+    {
+        return $this->hasMany(PayslipSettlement::class, 'source_batch_id');
     }
 
     /**

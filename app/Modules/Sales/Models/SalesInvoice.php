@@ -37,6 +37,7 @@ class SalesInvoice extends Model
         'currency_id',
         'exchange_rate',
         'shift_id',
+        'pos_table_id',
         'channel',
         'order_type',
         'table_label',
@@ -63,6 +64,7 @@ class SalesInvoice extends Model
 
     protected $casts = [
         'uuid' => 'string',
+        'pos_table_id' => 'integer',
         'customer_name_text' => 'string',
         'invoice_date' => 'datetime',
         'due_date' => 'date',
@@ -128,6 +130,11 @@ class SalesInvoice extends Model
     public function shift(): BelongsTo
     {
         return $this->belongsTo(PosShift::class, 'shift_id');
+    }
+
+    public function posTable(): BelongsTo
+    {
+        return $this->belongsTo(PosTable::class, 'pos_table_id')->withTrashed();
     }
 
     public function creator(): BelongsTo

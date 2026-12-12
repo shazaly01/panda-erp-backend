@@ -145,12 +145,12 @@ class StoreProductRequest extends FormRequest
             'type' => [
                 'required',
                 'string',
-                Rule::in(['storable', 'raw_material', 'composite', 'service']),
+                Rule::in(Product::TYPES),
             ],
             'inventory_policy' => [
                 'required',
                 'string',
-                Rule::in(['direct_deduction', 'auto_deduct_bom_on_sale', 'production_order_required']),
+                Rule::in(Product::INVENTORY_POLICIES),
             ],
             'tracking_type' => [
                 'required',
@@ -214,7 +214,7 @@ class StoreProductRequest extends FormRequest
             'reorder_rules.*.is_active' => ['sometimes', 'boolean'],
 
             // قواعد التحقق لمكونات قائمة التجميع الافتراضية (BOM) للأصناف التجميعية
-            'bom_items' => ['required_if:type,composite', 'nullable', 'array'],
+            'bom_items' => ['nullable', 'array'],
             'bom_items.*.raw_material_id' => [
                 'required_with:bom_items',
                 'integer',
@@ -302,21 +302,39 @@ class StoreProductRequest extends FormRequest
                 }
             }
 
-            if ($this->input('type') === 'composite') {
-                $bomItems = $this->input('bom_items', []);
-                if (!is_array($bomItems) || count($bomItems) < 1) {
-                    $validator->errors()->add('bom_items', 'يجب إضافة مادة خام واحدة على الأقل للصنف التجميعي (BOM).');
+            $effectiveType = (string) $this->input('type', Product::TYPE_STORABLE);
+            $effectivePolicy = $effectiveType === Product::TYPE_SERVICE
+                ? Product::POLICY_NO_STOCK_DEDUCTION
+                : (string) $this->input('inventory_policy', Product::POLICY_DIRECT_DEDUCTION);
+
+            if ($effectivePolicy === Product::POLICY_AUTO_DEDUCT_BOM && $effectiveType !== Product::TYPE_COMPOSITE) {
+                $validator->errors()->add(
+                    'inventory_policy',
+                    'سياسة خصم مكونات الوصفة تلقائياً (BOM) متاحة فقط للأصناف المُحضّرة / التجميعية (composite).'
+                );
+                return;
+            }
+
+            $bomItems = $this->input('bom_items', []);
+            if ($effectivePolicy === Product::POLICY_AUTO_DEDUCT_BOM) {
+                if (! is_array($bomItems) || count($bomItems) < 1) {
+                    $validator->errors()->add(
+                        'bom_items',
+                        'يجب إضافة مادة خام واحدة على الأقل عند اختيار سياسة خصم مكونات الوصفة تلقائياً (BOM).'
+                    );
                     return;
                 }
+            }
 
+            if ($effectiveType === Product::TYPE_COMPOSITE && is_array($bomItems) && count($bomItems) > 0) {
                 foreach ($bomItems as $index => $item) {
-                    if (!empty($item['raw_material_id']) && !empty($item['product_unit_id'])) {
+                    if (! empty($item['raw_material_id']) && ! empty($item['product_unit_id'])) {
                         $unitBelongsToProduct = ProductUnit::query()
                             ->where('id', (int) $item['product_unit_id'])
                             ->where('product_id', (int) $item['raw_material_id'])
                             ->exists();
 
-                        if (!$unitBelongsToProduct) {
+                        if (! $unitBelongsToProduct) {
                             $validator->errors()->add(
                                 "bom_items.{$index}.product_unit_id",
                                 'وحدة القياس المختارة لا تتبع للمادة الخام المحددة في هذا السطر.'

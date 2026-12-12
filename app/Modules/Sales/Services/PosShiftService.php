@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Modules\Core\Services\SequenceService;
 use App\Modules\Sales\Models\PosShift;
 use App\Modules\Sales\Models\PosTerminal;
+use App\Modules\Sales\Models\SalesInvoiceItem;
 use App\Modules\Sales\Models\SalesInvoicePayment;
 use App\Modules\Sales\Models\SalesReturnPayment;
 use Carbon\Carbon;
@@ -44,8 +45,8 @@ class PosShiftService
                 $builder->where('shift_number', 'like', "%{$search}%")
                     ->orWhere('notes', 'like', "%{$search}%")
                     ->orWhereHas('user', function (Builder $userQuery) use ($search): void {
-                        $userQuery->where('name', 'like', "%{$search}%")
-                            ->orWhere('full_name', 'like', "%{$search}%");
+                        $userQuery->where('full_name', 'like', "%{$search}%")
+                            ->orWhere('username', 'like', "%{$search}%");
                     })
                     ->orWhereHas('terminal', function (Builder $terminalQuery) use ($search): void {
                         $terminalQuery->where('name', 'like', "%{$search}%")
@@ -310,6 +311,200 @@ class PosShiftService
             'net_cash' => $netCash,
             'net_card' => $netCard,
             'expected_cash' => $expectedCash,
+        ];
+    }
+
+    /**
+     * استخراج تحليل مبيعات الوردية مجمّعاً حسب التصنيف والأصناف والوحدات مع تسوية الفواتير والمرتجعات
+     *
+     * @return array<string, mixed>
+     */
+    public function getShiftSalesBreakdown(PosShift $shift): array
+    {
+        $rows = SalesInvoiceItem::query()
+            ->join('sales_invoices', 'sales_invoice_items.sales_invoice_id', '=', 'sales_invoices.id')
+            ->leftJoin('inventory_products', 'sales_invoice_items.product_id', '=', 'inventory_products.id')
+            ->leftJoin('inventory_categories', 'inventory_products.category_id', '=', 'inventory_categories.id')
+            ->leftJoin('inventory_units', 'sales_invoice_items.unit_id', '=', 'inventory_units.id')
+            ->where('sales_invoices.shift_id', $shift->id)
+            ->whereNull('sales_invoices.deleted_at')
+            ->whereNull('sales_invoice_items.deleted_at')
+            ->whereNotIn('sales_invoices.status', ['draft', 'cancelled'])
+            ->selectRaw('
+                inventory_categories.id as category_id,
+                inventory_categories.name as category_name,
+                inventory_categories.code as category_code,
+                sales_invoice_items.product_id as product_id,
+                inventory_products.name as product_name,
+                inventory_products.sku as product_sku,
+                sales_invoice_items.unit_id as unit_id,
+                inventory_units.name as unit_name,
+                inventory_units.symbol as unit_symbol,
+                COUNT(sales_invoice_items.id) as lines_count,
+                COALESCE(SUM(sales_invoice_items.quantity), 0) as total_quantity,
+                COALESCE(SUM(sales_invoice_items.subtotal), 0) as total_subtotal,
+                COALESCE(SUM(sales_invoice_items.discount_amount), 0) as total_discount,
+                COALESCE(SUM(sales_invoice_items.tax_amount), 0) as total_tax,
+                COALESCE(SUM(sales_invoice_items.total_amount), 0) as total_amount
+            ')
+            ->groupBy([
+                'inventory_categories.id',
+                'inventory_categories.name',
+                'inventory_categories.code',
+                'sales_invoice_items.product_id',
+                'inventory_products.name',
+                'inventory_products.sku',
+                'sales_invoice_items.unit_id',
+                'inventory_units.name',
+                'inventory_units.symbol',
+            ])
+            ->orderByDesc('total_amount')
+            ->orderBy('inventory_products.name')
+            ->get();
+
+        $invoiceStats = $shift->invoices()
+            ->whereNotIn('status', ['draft', 'cancelled'])
+            ->selectRaw('
+                COUNT(*) as invoices_count,
+                COALESCE(SUM(discount_amount), 0) as header_discount_amount,
+                COALESCE(SUM(vat_amount), 0) as vat_amount,
+                COALESCE(SUM(service_charge), 0) as service_charge,
+                COALESCE(SUM(delivery_fee), 0) as delivery_fee,
+                COALESCE(SUM(total_amount), 0) as gross_sales
+            ')
+            ->first();
+
+        $returnStats = $shift->returns()
+            ->whereNotIn('status', ['draft', 'cancelled'])
+            ->selectRaw('
+                COUNT(*) as returns_count,
+                COALESCE(SUM(total_amount), 0) as total_returns
+            ')
+            ->first();
+
+        $categoriesMap = [];
+        $itemsSubtotal = 0.0;
+        $itemsDiscount = 0.0;
+        $itemsTax = 0.0;
+        $itemsTotal = 0.0;
+        $totalQuantity = 0.0;
+        $totalDistinctItems = 0;
+
+        foreach ($rows as $row) {
+            $categoryId = $row->category_id !== null ? (int) $row->category_id : null;
+            $categoryKey = $categoryId !== null ? (string) $categoryId : 'uncategorized';
+
+            if (! isset($categoriesMap[$categoryKey])) {
+                $categoriesMap[$categoryKey] = [
+                    'category_id' => $categoryId,
+                    'category_name' => $row->category_name ?: 'بدون تصنيف',
+                    'category_code' => $row->category_code,
+                    'items_count' => 0,
+                    'total_quantity' => 0.0,
+                    'total_subtotal' => 0.0,
+                    'total_discount' => 0.0,
+                    'total_tax' => 0.0,
+                    'total_amount' => 0.0,
+                    'percentage' => 0.0,
+                    'items' => [],
+                ];
+            }
+
+            $qty = round((float) $row->total_quantity, 4);
+            $sub = round((float) $row->total_subtotal, 2);
+            $disc = round((float) $row->total_discount, 2);
+            $tax = round((float) $row->total_tax, 2);
+            $amount = round((float) $row->total_amount, 2);
+            $avgUnitPrice = $qty > 0 ? round($amount / $qty, 2) : 0.0;
+
+            $categoriesMap[$categoryKey]['items_count']++;
+            $categoriesMap[$categoryKey]['total_quantity'] = round($categoriesMap[$categoryKey]['total_quantity'] + $qty, 4);
+            $categoriesMap[$categoryKey]['total_subtotal'] = round($categoriesMap[$categoryKey]['total_subtotal'] + $sub, 2);
+            $categoriesMap[$categoryKey]['total_discount'] = round($categoriesMap[$categoryKey]['total_discount'] + $disc, 2);
+            $categoriesMap[$categoryKey]['total_tax'] = round($categoriesMap[$categoryKey]['total_tax'] + $tax, 2);
+            $categoriesMap[$categoryKey]['total_amount'] = round($categoriesMap[$categoryKey]['total_amount'] + $amount, 2);
+
+            $categoriesMap[$categoryKey]['items'][] = [
+                'product_id' => (int) $row->product_id,
+                'product_name' => $row->product_name ?: "صنف #{$row->product_id}",
+                'product_sku' => $row->product_sku,
+                'unit_id' => $row->unit_id !== null ? (int) $row->unit_id : null,
+                'unit_name' => $row->unit_name,
+                'unit_symbol' => $row->unit_symbol,
+                'lines_count' => (int) $row->lines_count,
+                'quantity' => $qty,
+                'average_unit_price' => $avgUnitPrice,
+                'total_subtotal' => $sub,
+                'total_discount' => $disc,
+                'total_tax' => $tax,
+                'total_amount' => $amount,
+                'percentage_of_category' => 0.0,
+                'percentage_of_total' => 0.0,
+            ];
+
+            $itemsSubtotal = round($itemsSubtotal + $sub, 2);
+            $itemsDiscount = round($itemsDiscount + $disc, 2);
+            $itemsTax = round($itemsTax + $tax, 2);
+            $itemsTotal = round($itemsTotal + $amount, 2);
+            $totalQuantity = round($totalQuantity + $qty, 4);
+            $totalDistinctItems++;
+        }
+
+        $categories = array_values($categoriesMap);
+
+        usort($categories, static function (array $a, array $b): int {
+            $amountCmp = $b['total_amount'] <=> $a['total_amount'];
+            if ($amountCmp !== 0) {
+                return $amountCmp;
+            }
+
+            return strcmp((string) $a['category_name'], (string) $b['category_name']);
+        });
+
+        foreach ($categories as &$category) {
+            $catTotal = $category['total_amount'];
+            $category['percentage'] = $itemsTotal > 0 ? round(($catTotal / $itemsTotal) * 100, 1) : 0.0;
+
+            usort($category['items'], static function (array $a, array $b): int {
+                $amountCmp = $b['total_amount'] <=> $a['total_amount'];
+                if ($amountCmp !== 0) {
+                    return $amountCmp;
+                }
+
+                return strcmp((string) $a['product_name'], (string) $b['product_name']);
+            });
+
+            foreach ($category['items'] as &$item) {
+                $item['percentage_of_category'] = $catTotal > 0 ? round(($item['total_amount'] / $catTotal) * 100, 1) : 0.0;
+                $item['percentage_of_total'] = $itemsTotal > 0 ? round(($item['total_amount'] / $itemsTotal) * 100, 1) : 0.0;
+            }
+            unset($item);
+        }
+        unset($category);
+
+        $grossSales = round((float) ($invoiceStats->gross_sales ?? 0.0), 2);
+        $totalReturns = round((float) ($returnStats->total_returns ?? 0.0), 2);
+
+        return [
+            'summary' => [
+                'invoices_count' => (int) ($invoiceStats->invoices_count ?? 0),
+                'returns_count' => (int) ($returnStats->returns_count ?? 0),
+                'categories_count' => count($categories),
+                'items_count' => $totalDistinctItems,
+                'total_quantity' => $totalQuantity,
+                'items_subtotal' => $itemsSubtotal,
+                'items_discount' => $itemsDiscount,
+                'items_tax' => $itemsTax,
+                'items_total' => $itemsTotal,
+                'invoice_discounts_total' => round((float) ($invoiceStats->header_discount_amount ?? 0.0), 2),
+                'service_charge_total' => round((float) ($invoiceStats->service_charge ?? 0.0), 2),
+                'delivery_fee_total' => round((float) ($invoiceStats->delivery_fee ?? 0.0), 2),
+                'vat_total' => round((float) ($invoiceStats->vat_amount ?? 0.0), 2),
+                'gross_sales' => $grossSales,
+                'total_returns' => $totalReturns,
+                'net_sales' => round($grossSales - $totalReturns, 2),
+            ],
+            'categories' => $categories,
         ];
     }
 

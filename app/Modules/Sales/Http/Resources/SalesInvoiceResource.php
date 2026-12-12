@@ -82,6 +82,13 @@ class SalesInvoiceResource extends JsonResource
                 'id' => $this->shift_id,
                 'shift_number' => $this->shift?->shift_number,
             ],
+            'pos_table_id' => $this->pos_table_id,
+            'pos_table' => $this->whenLoaded('posTable', fn () => $this->posTable ? [
+                'id' => $this->posTable->id,
+                'name' => $this->posTable->name,
+                'code' => $this->posTable->code,
+                'section' => $this->posTable->section,
+            ] : null),
             'channel' => $this->channel,
             'order_type' => $this->order_type,
             'table_label' => $this->table_label,

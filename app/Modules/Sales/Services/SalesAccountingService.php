@@ -111,10 +111,10 @@ class SalesAccountingService
             );
         }
 
-        // 6. قيد تكلفة البضاعة المباعة والمخزون (الجرد المستمر للأصناف المخزنية فقط)
+        // 6. قيد تكلفة البضاعة المباعة والمخزون (للأصناف التي يترتب عليها خصم مخزني فقط)
         $totalCost = 0.0;
         foreach ($invoice->items as $item) {
-            if ($item->product && $item->product->type === 'service') {
+            if ($item->product && $item->product->skipsStockTracking()) {
                 continue;
             }
             $totalCost += ((float) $item->cost_price * (float) $item->quantity);
@@ -289,10 +289,10 @@ class SalesAccountingService
             );
         }
 
-        // 5. عكس قيد تكلفة البضاعة المباعة وإعادة تقييم المخزون للأصناف المخزنية السليمة فقط (item_condition = good)
+        // 5. عكس قيد تكلفة البضاعة المباعة وإعادة تقييم المخزون للأصناف ذات الخصم المخزني السليمة فقط (item_condition = good)
         $totalCost = 0.0;
         foreach ($return->items as $item) {
-            if ($item->product && $item->product->type === 'service') {
+            if ($item->product && $item->product->skipsStockTracking()) {
                 continue;
             }
             if ($item->item_condition === 'good') {

@@ -17,6 +17,7 @@ class PayrollInput extends Model
 
     protected $fillable = [
         'employee_id',
+        'salary_rule_id',
         'type', // bonus, penalty, allowance, deduction
         'amount',
         'date',
@@ -36,6 +37,11 @@ class PayrollInput extends Model
     public function employee(): BelongsTo
     {
         return $this->belongsTo(Employee::class);
+    }
+
+    public function salaryRule(): BelongsTo
+    {
+        return $this->belongsTo(SalaryRule::class, 'salary_rule_id');
     }
 
     public function payrollBatch(): BelongsTo

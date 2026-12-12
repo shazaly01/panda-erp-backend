@@ -10,6 +10,7 @@ use App\Modules\HR\Enums\EmployeeStatus;
 use App\Modules\HR\Enums\EmploymentType;
 use App\Modules\HR\Enums\Gender;
 use App\Modules\HR\Enums\MaritalStatus;
+use App\Modules\HR\Enums\PaymentMethod;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -28,7 +29,7 @@ class Employee extends Model
     protected $fillable = [
         'full_name', 'date_of_birth', 'gender', 'marital_status',
         'national_id', 'email', 'phone', 'address',
-        'employee_number', 'barcode', 'tracking_code', 'join_date', 'status', 'employment_type',
+        'employee_number', 'barcode', 'tracking_code', 'join_date', 'status', 'employment_type', 'payment_method',
         'application_type',
         'department_id', 'position_id', 'manager_id', 'user_id',
         'internship_start_date', 'internship_end_date', 'internship_status',
@@ -40,6 +41,7 @@ class Employee extends Model
         'join_date'             => 'date',
         'status'                => EmployeeStatus::class,
         'employment_type'       => EmploymentType::class,
+        'payment_method'        => PaymentMethod::class,
         'gender'                => Gender::class,
         'marital_status'        => MaritalStatus::class,
         'internship_start_date' => 'date',

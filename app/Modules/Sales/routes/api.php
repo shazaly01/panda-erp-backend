@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Modules\Sales\Http\Controllers\PosShiftController;
+use App\Modules\Sales\Http\Controllers\PosTableController;
 use App\Modules\Sales\Http\Controllers\PosTerminalController;
 use App\Modules\Sales\Http\Controllers\SalesDashboardController;
 use App\Modules\Sales\Http\Controllers\SalesInvoiceController;
@@ -37,9 +38,22 @@ Route::middleware('auth:sanctum')
         // البحث الفوري المعزول بالباركود أو السيريال أو الاسم وفق إعدادات نقطة البيع المقفولة من السيرفر
         Route::get('terminals/{posTerminal}/search', [PosTerminalController::class, 'search']);
 
+        // طاولات نقطة البيع (قائمة حية بالإشغال + التوليد السريع بالجملة)
+        Route::get('terminals/{posTerminal}/tables', [PosTableController::class, 'indexByTerminal']);
+        Route::post('terminals/{posTerminal}/tables/bulk-generate', [PosTableController::class, 'bulkGenerate']);
+
         // إدارة نقاط البيع وأجهزة الكاشير
         Route::apiResource('terminals', PosTerminalController::class)
             ->parameters(['terminals' => 'posTerminal']);
+
+        // ===========================================
+        // 1.5 طاولات المطاعم ونقاط البيع (POS Tables)
+        // ===========================================
+        Route::post('tables/{posTable}/assign-order', [PosTableController::class, 'assignOrder']);
+        Route::post('tables/{posTable}/transfer', [PosTableController::class, 'transfer']);
+        Route::apiResource('tables', PosTableController::class)
+            ->except(['index'])
+            ->parameters(['tables' => 'posTable']);
 
         // ===========================================
         // 2. ورديات وجلسات نقاط البيع والكاشير (POS Shifts)
@@ -50,6 +64,9 @@ Route::middleware('auth:sanctum')
 
         // فحص ومطابقة مبالغ وفروقات الوردية
         Route::get('shifts/{posShift}/reconcile', [PosShiftController::class, 'reconcile']);
+
+        // تفصيل مبيعات الوردية حسب التصنيف والأصناف لتقارير الإقفال
+        Route::get('shifts/{posShift}/sales-breakdown', [PosShiftController::class, 'salesBreakdown']);
 
         // إغلاق جلسة الوردية وتسوية النقد الفعلي
         Route::post('shifts/{posShift}/close', [PosShiftController::class, 'close']);

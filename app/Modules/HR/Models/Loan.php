@@ -4,11 +4,12 @@ declare(strict_types=1);
 
 namespace App\Modules\HR\Models;
 
+use App\Models\User;
+use App\Modules\Accounting\Models\Voucher;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
-use App\Models\User;
+use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Loan extends Model
 {
@@ -28,8 +29,10 @@ class Loan extends Model
     ];
 
     protected $casts = [
-        'amount' => 'decimal:2',
+        'amount'               => 'decimal:2',
         'deduction_start_date' => 'date',
+        'installments_count'   => 'integer',
+        'voucher_id'           => 'integer',
     ];
 
     public function employee(): BelongsTo
@@ -43,10 +46,18 @@ class Loan extends Model
     }
 
     /**
+     * سند الصرف المحاسبي المرتبط بتسليم السلفة للموظف
+     */
+    public function voucher(): BelongsTo
+    {
+        return $this->belongsTo(Voucher::class, 'voucher_id');
+    }
+
+    /**
      * الأقساط المرتبطة بهذه السلفة
      */
     public function installments(): HasMany
     {
-        return $this->hasMany(LoanInstallment::class);
+        return $this->hasMany(LoanInstallment::class)->orderBy('due_month', 'asc')->orderBy('id', 'asc');
     }
 }

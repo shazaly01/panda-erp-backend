@@ -42,6 +42,7 @@ class ProductResource extends JsonResource
             }),
             'type' => $this->type,
             'inventory_policy' => $this->inventory_policy,
+            'effective_inventory_policy' => $this->effectiveInventoryPolicy(),
             'tracking_type' => $this->tracking_type,
             'valuation_method' => $this->valuation_method,
             'cost_price' => $this->cost_price !== null ? (float) $this->cost_price : 0.0,

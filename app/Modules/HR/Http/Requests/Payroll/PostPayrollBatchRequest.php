@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace App\Modules\HR\Http\Requests\Payroll;
 
+use App\Modules\HR\Enums\DisbursementMode;
 use App\Modules\HR\Policies\PayrollPolicy;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rules\Enum;
 
 class PostPayrollBatchRequest extends FormRequest
 {
@@ -30,7 +32,10 @@ class PostPayrollBatchRequest extends FormRequest
             'run_type'                => ['required', 'string', 'in:regular,overtime_only'],
             'description'             => ['required', 'string', 'max:255'],
             'disbursed_amount'        => ['nullable', 'numeric', 'min:0'],
-            'disbursement_percentage' => ['nullable', 'numeric', 'min:0', 'max:100'],
+            'disbursement_percentage' => ['nullable', 'numeric', 'min:0'],
+            'disbursement_mode'       => ['nullable', new Enum(DisbursementMode::class)],
+            'bank_account_id'         => ['nullable', 'integer', 'exists:bank_accounts,id'],
+            'box_id'                  => ['nullable', 'integer', 'exists:boxes,id'],
         ];
     }
 
@@ -58,7 +63,8 @@ class PostPayrollBatchRequest extends FormRequest
             'disbursed_amount.min'            => 'المبلغ المستلم للصرف لا يمكن أن يكون سالباً.',
             'disbursement_percentage.numeric' => 'نسبة الصرف المئوية يجب أن تكون رقماً صالحاً.',
             'disbursement_percentage.min'     => 'نسبة الصرف المئوية لا يمكن أن تقل عن 0%.',
-            'disbursement_percentage.max'     => 'نسبة الصرف المئوية لا يمكن أن تتجاوز 100%.',
+            'bank_account_id.exists'          => 'الحساب البنكي المحدد للصرف غير موجود في النظام.',
+            'box_id.exists'                   => 'الخزينة المحددة للصرف غير موجودة في النظام.',
         ];
     }
 }

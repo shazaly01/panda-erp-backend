@@ -7,6 +7,7 @@ namespace App\Modules\HR\Models;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
@@ -78,6 +79,14 @@ class Contract extends Model
     public function workingSchedule(): BelongsTo
     {
         return $this->belongsTo(WorkingSchedule::class, 'working_schedule_id');
+    }
+
+    /**
+     * البنود المتكررة المخصصة لهذا العقد (مثل اشتراك الجمعية أو صندوق دعم العاملين أو بدل خاص)
+     */
+    public function customSalaryRules(): HasMany
+    {
+        return $this->hasMany(ContractSalaryRule::class, 'contract_id');
     }
 
     /**

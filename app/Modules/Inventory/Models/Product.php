@@ -19,6 +19,36 @@ class Product extends Model
 {
     use HasFactory, SoftDeletes;
 
+    public const TYPE_STORABLE = 'storable';
+
+    public const TYPE_RAW_MATERIAL = 'raw_material';
+
+    public const TYPE_COMPOSITE = 'composite';
+
+    public const TYPE_SERVICE = 'service';
+
+    public const TYPES = [
+        self::TYPE_STORABLE,
+        self::TYPE_RAW_MATERIAL,
+        self::TYPE_COMPOSITE,
+        self::TYPE_SERVICE,
+    ];
+
+    public const POLICY_DIRECT_DEDUCTION = 'direct_deduction';
+
+    public const POLICY_AUTO_DEDUCT_BOM = 'auto_deduct_bom_on_sale';
+
+    public const POLICY_PRODUCTION_ORDER = 'production_order_required';
+
+    public const POLICY_NO_STOCK_DEDUCTION = 'no_stock_deduction';
+
+    public const INVENTORY_POLICIES = [
+        self::POLICY_DIRECT_DEDUCTION,
+        self::POLICY_AUTO_DEDUCT_BOM,
+        self::POLICY_PRODUCTION_ORDER,
+        self::POLICY_NO_STOCK_DEDUCTION,
+    ];
+
     protected $table = 'inventory_products';
 
     protected $fillable = [
@@ -62,6 +92,51 @@ class Product extends Model
     public function scopePurchasable(Builder $query): Builder
     {
         return $query->where('can_be_purchased', true);
+    }
+
+    /**
+     * السياسة المخزنية الفعلية للصنف (المصدر الوحيد للحقيقة عبر المبيعات والمرتجعات والمحاسبة والـ POS)
+     */
+    public function effectiveInventoryPolicy(): string
+    {
+        if ($this->type === self::TYPE_SERVICE) {
+            return self::POLICY_NO_STOCK_DEDUCTION;
+        }
+
+        $policy = (string) ($this->inventory_policy ?? '');
+        if (in_array($policy, self::INVENTORY_POLICIES, true)) {
+            return $policy;
+        }
+
+        return self::POLICY_DIRECT_DEDUCTION;
+    }
+
+    /**
+     * هل يتخطى الصنف التتبع والخصم المخزني بالكامل (خدمات أو وجبات تحضير عند الطلب بدون وصفة)
+     */
+    public function skipsStockTracking(): bool
+    {
+        return $this->effectiveInventoryPolicy() === self::POLICY_NO_STOCK_DEDUCTION;
+    }
+
+    /**
+     * هل يخصم الصنف مكونات وصفته (BOM) تلقائياً عند البيع بدلاً من خصم رصيده الذاتي
+     */
+    public function deductsBomOnSale(): bool
+    {
+        return $this->effectiveInventoryPolicy() === self::POLICY_AUTO_DEDUCT_BOM;
+    }
+
+    /**
+     * هل يخصم الصنف مباشرة من رصيده المخزني الذاتي عند البيع (تجاري مخزني أو منتج مُصنَّع مسبقاً بأمر إنتاج)
+     */
+    public function deductsOwnStock(): bool
+    {
+        return in_array(
+            $this->effectiveInventoryPolicy(),
+            [self::POLICY_DIRECT_DEDUCTION, self::POLICY_PRODUCTION_ORDER],
+            true
+        );
     }
 
     /**

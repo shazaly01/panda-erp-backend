@@ -33,6 +33,9 @@ class EmployeeResource extends JsonResource
             'employment_type'       => $this->employment_type,
             'employment_type_label' => $this->employment_type?->label(),
 
+            'payment_method'        => $this->payment_method?->value ?? 'bank',
+            'payment_method_label'  => $this->payment_method?->label() ?? 'تحويل بنكي',
+
             'department_id'         => $this->department_id,
             'position_id'           => $this->position_id,
             'manager_id'            => $this->manager_id,

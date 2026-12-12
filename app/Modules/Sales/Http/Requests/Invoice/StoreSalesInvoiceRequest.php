@@ -108,6 +108,7 @@ class StoreSalesInvoiceRequest extends FormRequest
             'currency_id' => ['nullable', 'integer', 'exists:currencies,id'],
             'exchange_rate' => ['nullable', 'numeric', 'gt:0'],
             'shift_id' => ['nullable', 'integer', 'exists:pos_shifts,id'],
+            'pos_table_id' => ['nullable', 'integer', 'exists:pos_tables,id'],
             'channel' => ['nullable', 'string', 'in:standard,pos'],
             'order_type' => ['nullable', 'string', 'in:standard,dine_in,takeaway,delivery'],
             'table_label' => ['nullable', 'string', 'max:50'],

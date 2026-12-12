@@ -21,6 +21,12 @@ class PosTerminalResource extends JsonResource
                 'id' => $this->warehouse->id,
                 'name' => $this->warehouse->name,
             ] : null),
+            'bom_warehouse_id' => $this->bom_warehouse_id,
+            'bom_warehouse' => $this->whenLoaded('bomWarehouse', fn () => $this->bomWarehouse ? [
+                'id' => $this->bomWarehouse->id,
+                'name' => $this->bomWarehouse->name,
+            ] : null),
+            'effective_bom_warehouse_id' => $this->getEffectiveBomWarehouseId(),
             'cost_center_id' => $this->cost_center_id,
             'cost_center' => $this->whenLoaded('costCenter', fn () => $this->costCenter ? [
                 'id' => $this->costCenter->id,
@@ -87,6 +93,7 @@ class PosTerminalResource extends JsonResource
                 'opened_at' => $this->openShift->opened_at?->toIso8601String(),
             ] : null),
             'shifts_count' => $this->whenCounted('shifts'),
+            'tables_count' => $this->whenCounted('tables'),
             'created_at' => $this->created_at?->toIso8601String(),
             'updated_at' => $this->updated_at?->toIso8601String(),
         ];

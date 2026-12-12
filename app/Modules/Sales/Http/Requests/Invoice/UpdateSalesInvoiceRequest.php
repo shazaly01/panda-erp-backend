@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Sales\Http\Requests\Invoice;
 
 use App\Modules\Inventory\Models\ProductUnit;
+use App\Modules\Sales\Models\PosShift;
 use App\Modules\Sales\Models\SalesInvoice;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Validator;
@@ -30,7 +31,12 @@ class UpdateSalesInvoiceRequest extends FormRequest
         $invoice = $this->route('salesInvoice');
         $terminal = null;
 
-        if ($invoice instanceof SalesInvoice) {
+        if ($this->filled('shift_id') && is_numeric($this->input('shift_id'))) {
+            $incomingShift = PosShift::with('terminal')->find((int) $this->input('shift_id'));
+            $terminal = $incomingShift?->terminal;
+        }
+
+        if (! $terminal && $invoice instanceof SalesInvoice) {
             $invoice->loadMissing('shift.terminal');
             $terminal = $invoice->shift?->terminal;
         }
@@ -75,6 +81,8 @@ class UpdateSalesInvoiceRequest extends FormRequest
             'cost_center_id' => ['nullable', 'integer', 'exists:cost_centers,id'],
             'currency_id' => ['nullable', 'integer', 'exists:currencies,id'],
             'exchange_rate' => ['nullable', 'numeric', 'gt:0'],
+            'shift_id' => ['nullable', 'integer', 'exists:pos_shifts,id'],
+            'pos_table_id' => ['nullable', 'integer', 'exists:pos_tables,id'],
             'channel' => ['nullable', 'string', 'in:standard,pos'],
             'order_type' => ['nullable', 'string', 'in:standard,dine_in,takeaway,delivery'],
             'table_label' => ['nullable', 'string', 'max:50'],
@@ -123,7 +131,7 @@ class UpdateSalesInvoiceRequest extends FormRequest
     protected function validateShiftIsOpenForSettlement(Validator $validator): void
     {
         $invoice = $this->route('salesInvoice');
-        if (! $invoice instanceof SalesInvoice || ! $invoice->shift_id) {
+        if (! $invoice instanceof SalesInvoice) {
             return;
         }
 
@@ -134,8 +142,16 @@ class UpdateSalesInvoiceRequest extends FormRequest
             return;
         }
 
-        $invoice->loadMissing('shift');
-        if ($invoice->shift && $invoice->shift->status !== 'open') {
+        $targetShiftId = $this->filled('shift_id') && is_numeric($this->input('shift_id'))
+            ? (int) $this->input('shift_id')
+            : ($invoice->shift_id ? (int) $invoice->shift_id : null);
+
+        if (! $targetShiftId) {
+            return;
+        }
+
+        $targetShift = PosShift::find($targetShiftId);
+        if (! $targetShift || $targetShift->status !== 'open') {
             $validator->errors()->add(
                 'auto_post',
                 'لا يمكن تحصيل أو ترحيل فاتورة مرتبطة بوردية مغلقة.'

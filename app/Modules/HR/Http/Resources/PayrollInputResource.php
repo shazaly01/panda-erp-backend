@@ -12,8 +12,18 @@ class PayrollInputResource extends JsonResource
     {
         return [
             'id' => $this->id,
-            'employee_id' => $this->employee_id,
-            'employee_name' => $this->whenLoaded('employee', fn() => $this->employee->full_name),
+            'employee_id'    => $this->employee_id,
+            'employee_name'  => $this->whenLoaded('employee', fn() => $this->employee->full_name),
+            'salary_rule_id' => $this->salary_rule_id,
+            'salary_rule'    => $this->whenLoaded('salaryRule', function () {
+                return $this->salaryRule ? [
+                    'id'              => $this->salaryRule->id,
+                    'code'            => $this->salaryRule->code,
+                    'name'            => $this->salaryRule->name,
+                    'category'        => $this->salaryRule->category?->value,
+                    'deduction_stage' => $this->salaryRule->deduction_stage?->value ?? 'pre_net',
+                ] : null;
+            }),
 
             'type'   => $this->type,
             'amount' => (float) $this->amount, // ضمان إرجاع المبلغ كرقم عشري

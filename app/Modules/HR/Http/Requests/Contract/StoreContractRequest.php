@@ -40,6 +40,15 @@ class StoreContractRequest extends FormRequest
             'start_date'          => ['required', 'date'],
             'end_date'            => ['nullable', 'date', 'after:start_date'],
             'attachment'          => ['nullable', 'file', 'mimes:pdf,jpg,png', 'max:2048'],
+
+            // البنود المتكررة المخصصة على مستوى العقد (مثل الجمعية أو صندوق دعم العاملين أو بدل خاص)
+            'custom_salary_rules'                  => ['nullable', 'array'],
+            'custom_salary_rules.*.salary_rule_id' => ['required', 'integer', 'exists:salary_rules,id'],
+            'custom_salary_rules.*.value'          => ['required', 'numeric', 'min:0'],
+            'custom_salary_rules.*.start_date'     => ['nullable', 'date'],
+            'custom_salary_rules.*.end_date'       => ['nullable', 'date', 'after_or_equal:custom_salary_rules.*.start_date'],
+            'custom_salary_rules.*.is_active'      => ['boolean'],
+            'custom_salary_rules.*.notes'          => ['nullable', 'string', 'max:255'],
         ];
     }
 }

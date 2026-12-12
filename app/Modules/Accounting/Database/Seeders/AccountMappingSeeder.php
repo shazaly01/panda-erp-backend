@@ -81,6 +81,9 @@ class AccountMappingSeeder extends Seeder
             'hr_contributions_payable'            => ['name' => 'التزامات التأمينات الاجتماعية (مستحق دفعه للمؤسسة)', 'code' => '21303'],
             'hr_employee_loans'                   => ['name' => 'سلف وعهد الموظفين (مبالغ مستردة - أصول)', 'code' => '11403'],
             'hr_penalties_income'                 => ['name' => 'إيرادات أخرى (خصومات وجزاءات إدارية على الموظفين)', 'code' => '7105'],
+            'hr_income_tax_payable'               => ['name' => 'ضريبة الدخل الشخصي / كسب العمل (مستقطعة من الرواتب)', 'code' => '21203'],
+            'hr_other_allowances'                 => ['name' => 'مصروف بدلات ومزايا أخرى للموظفين (مثل بدل المعاشيين وغيره)', 'code' => '6110'],
+            'hr_other_deductions_payable'         => ['name' => 'ذمم استقطاعات موظفين لصالح جهات أخرى (بعد الصافي)', 'code' => '21304'],
 
             // ==========================================
             // 7. الأصول الثابتة (Fixed Assets / FA)
@@ -150,11 +153,13 @@ class AccountMappingSeeder extends Seeder
                 $linkedCount++;
             }
 
-            AccountMapping::updateOrCreate(
+            AccountMapping::withTrashed()->updateOrCreate(
                 ['key' => $key, 'branch_id' => null],
                 [
-                    'name' => $data['name'],
-                    'account_id' => $accountId // سيتم الربط آلياً إذا وجد الحساب، وإلا يترك فارغاً
+                    'name'       => $data['name'],
+                    'account_id' => $accountId, // سيتم الربط آلياً إذا وجد الحساب، وإلا يترك فارغاً
+                    'is_system'  => true,
+                    'deleted_at' => null,
                 ]
             );
         }

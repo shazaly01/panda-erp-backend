@@ -15,6 +15,8 @@ use App\Modules\Inventory\Models\ProductStock;
 use App\Modules\Inventory\Models\ProductUnit;
 use App\Modules\Inventory\Services\StockMovementService;
 use App\Modules\Sales\Models\PosShift;
+use App\Modules\Sales\Models\PosTable;
+use App\Modules\Sales\Models\PosTerminal;
 use App\Modules\Sales\Models\SalesInvoice;
 use App\Modules\Sales\Models\SalesInvoiceItem;
 use Carbon\Carbon;
@@ -40,6 +42,7 @@ class SalesInvoiceService
                 'costCenter',
                 'currency',
                 'shift.terminal',
+                'posTable',
                 'creator',
                 'payments.box',
                 'payments.bankAccount',
@@ -122,6 +125,7 @@ class SalesInvoiceService
             'costCenter',
             'currency',
             'shift.terminal',
+            'posTable',
             'creator',
             'updater',
             'items.product.units.unit',
@@ -274,6 +278,13 @@ class SalesInvoiceService
                 $paymentStatus = 'partially_paid';
             }
 
+            $posTableId = ! empty($data['pos_table_id']) ? (int) $data['pos_table_id'] : null;
+            $tableLabel = $data['table_label'] ?? null;
+
+            if ($posTableId && empty($tableLabel)) {
+                $tableLabel = PosTable::whereKey($posTableId)->value('name');
+            }
+
             $invoice = SalesInvoice::create([
                 'invoice_number' => $invoiceNumber,
                 'reference_number' => $data['reference_number'] ?? null,
@@ -287,9 +298,10 @@ class SalesInvoiceService
                 'currency_id' => $currencyId,
                 'exchange_rate' => $data['exchange_rate'] ?? 1.0000,
                 'shift_id' => $shift?->id,
+                'pos_table_id' => $posTableId,
                 'channel' => $data['channel'] ?? 'standard',
                 'order_type' => $data['order_type'] ?? 'standard',
-                'table_label' => $data['table_label'] ?? null,
+                'table_label' => $tableLabel,
                 'status' => 'draft',
                 'payment_status' => $paymentStatus,
                 'posting_status' => 'unposted',
@@ -377,10 +389,23 @@ class SalesInvoiceService
             $isSettling = ! empty($data['auto_post'])
                 || (! empty($data['payments']) && is_array($data['payments']));
 
-            if ($invoice->shift_id && $isSettling) {
-                $invoice->loadMissing('shift');
-                if ($invoice->shift && $invoice->shift->status !== 'open') {
-                    throw new RuntimeException('لا يمكن تحصيل أو ترحيل فاتورة مرتبطة بوردية مغلقة.');
+            if ($isSettling) {
+                $targetShiftId = ! empty($data['shift_id'])
+                    ? (int) $data['shift_id']
+                    : ($invoice->shift_id ? (int) $invoice->shift_id : null);
+
+                if ($targetShiftId) {
+                    $targetShift = PosShift::find($targetShiftId);
+                    if (! $targetShift || $targetShift->status !== 'open') {
+                        throw new RuntimeException('لا يمكن تحصيل أو ترحيل فاتورة مرتبطة بوردية مغلقة.');
+                    }
+
+                    // عند تحصيل طاولة مفتوحة عبر وردية كاشير آخر مفتوحة، تُنسب الفاتورة ومدفوعاتها لوردية المحصّل الفعلية
+                    if ($invoice->status === 'draft' && (int) $invoice->shift_id !== $targetShiftId) {
+                        $invoice->shift_id = $targetShiftId;
+                        $invoice->save();
+                        $invoice->unsetRelation('shift');
+                    }
                 }
             }
 
@@ -455,9 +480,16 @@ class SalesInvoiceService
                 'cost_center_id' => array_key_exists('cost_center_id', $data) ? $data['cost_center_id'] : $invoice->cost_center_id,
                 'currency_id' => $currencyId,
                 'exchange_rate' => $data['exchange_rate'] ?? ($invoice->exchange_rate ?: 1.0000),
+                'pos_table_id' => array_key_exists('pos_table_id', $data)
+                    ? ($data['pos_table_id'] ? (int) $data['pos_table_id'] : null)
+                    : $invoice->pos_table_id,
                 'channel' => $data['channel'] ?? $invoice->channel,
                 'order_type' => $data['order_type'] ?? $invoice->order_type,
-                'table_label' => array_key_exists('table_label', $data) ? $data['table_label'] : $invoice->table_label,
+                'table_label' => array_key_exists('table_label', $data)
+                    ? $data['table_label']
+                    : (array_key_exists('pos_table_id', $data) && $data['pos_table_id']
+                        ? (PosTable::whereKey((int) $data['pos_table_id'])->value('name') ?? $invoice->table_label)
+                        : $invoice->table_label),
                 'subtotal' => $calculatedData['subtotal'],
                 'discount_type' => $calculatedData['discount_type'],
                 'discount_value' => $calculatedData['discount_value'],
@@ -597,15 +629,18 @@ class SalesInvoiceService
         }
 
         return DB::transaction(function () use ($invoice, $userId): SalesInvoice {
-            $invoice->loadMissing(['items.product', 'payments.box', 'payments.bankAccount']);
+            $invoice->loadMissing(['items.product', 'payments.box', 'payments.bankAccount', 'shift.terminal']);
 
-            // 1. فحص توفر الرصيد المخزني إذا كانت الرقابة المخزنية مفعلة للمستخدم
-            $this->validateStockAvailability($invoice, $userId);
+            $terminal = $invoice->shift?->terminal;
+            $bomWarehouseId = $terminal ? $terminal->getEffectiveBomWarehouseId() : (int) $invoice->warehouse_id;
 
-            // 2. توليد حركات خصم المخزون اللحظية لكل بند (مع تفكيك الأصناف التجميعية BOM)
+            // 1. فحص توفر الرصيد المخزني وفق سياسة الصنف وسياسة الرقابة في نقطة البيع والمستخدم
+            $this->validateStockAvailability($invoice, $userId, $terminal);
+
+            // 2. توليد حركات خصم المخزون اللحظية لكل بند وفق السياسة المخزنية الفعلية للصنف
             foreach ($invoice->items as $item) {
                 $product = $item->product;
-                if ($product && $product->type === 'service') {
+                if (! $product || $product->skipsStockTracking()) {
                     continue;
                 }
 
@@ -615,20 +650,26 @@ class SalesInvoiceService
                     : 1.0;
                 $soldBaseQty = (float) $item->quantity * $conversionFactor;
 
-                $bom = $this->getActiveProductBom((int) $item->product_id);
-                if ($bom && $bom->items->isNotEmpty()) {
+                if ($product->deductsBomOnSale()) {
+                    $bom = $this->getActiveProductBom((int) $item->product_id);
+                    if (! $bom || $bom->items->isEmpty()) {
+                        throw new RuntimeException(
+                            "لا يمكن ترحيل الفاتورة لأن الصنف [ {$product->name} ] مضبوط على سياسة خصم مكونات الوصفة (BOM) ولا توجد له وصفة مكونات نشطة حالياً."
+                        );
+                    }
+
                     $bomItemsBreakdown = $this->decomposeBomItems($bom, $soldBaseQty);
 
                     foreach ($bomItemsBreakdown as $component) {
                         $this->stockMovementService->recordMovement(
                             productId: $component['product_id'],
-                            warehouseId: (int) $invoice->warehouse_id,
+                            warehouseId: $bomWarehouseId,
                             productUnitId: $component['product_unit_id'],
                             movementType: 'sales',
                             quantity: $component['quantity'],
                             unitCost: $component['unit_cost'],
                             reference: $invoice,
-                            notes: "خصم مكون صنف تجميعي ({$product?->name}) - فاتورة رقم: {$invoice->invoice_number}",
+                            notes: "خصم مكون صنف تجميعي ({$product->name}) - فاتورة رقم: {$invoice->invoice_number}",
                             userId: $userId
                         );
                     }
@@ -820,18 +861,26 @@ class SalesInvoiceService
         return (int) $defaultId;
     }
 
-    protected function validateStockAvailability(SalesInvoice $invoice, int $userId): void
+    protected function validateStockAvailability(SalesInvoice $invoice, int $userId, ?PosTerminal $terminal = null): void
     {
         $user = User::find($userId);
         if (! $user || ! $user->stock_control) {
             return;
         }
 
+        $stockMode = $terminal ? $terminal->getStockEnforcementMode() : PosTerminal::STOCK_MODE_STRICT;
+        if ($stockMode === PosTerminal::STOCK_MODE_ALLOW_ALL_NEGATIVE) {
+            return;
+        }
+
+        $bomWarehouseId = $terminal ? $terminal->getEffectiveBomWarehouseId() : (int) $invoice->warehouse_id;
+        $skipBomStockCheck = $stockMode === PosTerminal::STOCK_MODE_ALLOW_BOM_NEGATIVE;
+
         $requiredQuantities = [];
 
         foreach ($invoice->items as $item) {
             $product = $item->product ?? Product::find($item->product_id);
-            if (! $product || $product->type === 'service') {
+            if (! $product || $product->skipsStockTracking()) {
                 continue;
             }
 
@@ -841,35 +890,52 @@ class SalesInvoiceService
                 : 1.0;
             $soldBaseQty = (float) $item->quantity * $conversionFactor;
 
-            $bom = $this->getActiveProductBom((int) $item->product_id);
-            if ($bom && $bom->items->isNotEmpty()) {
+            if ($product->deductsBomOnSale()) {
+                $bom = $this->getActiveProductBom((int) $item->product_id);
+                if (! $bom || $bom->items->isEmpty()) {
+                    throw new RuntimeException(
+                        "لا يمكن ترحيل الفاتورة لأن الصنف [ {$product->name} ] مضبوط على سياسة خصم مكونات الوصفة (BOM) ولا توجد له وصفة مكونات نشطة حالياً."
+                    );
+                }
+
+                if ($skipBomStockCheck) {
+                    continue;
+                }
+
                 $bomItemsBreakdown = $this->decomposeBomItems($bom, $soldBaseQty);
 
                 foreach ($bomItemsBreakdown as $component) {
                     $compProductId = $component['product_id'];
-                    if (! isset($requiredQuantities[$compProductId])) {
-                        $requiredQuantities[$compProductId] = [
+                    $key = "{$bomWarehouseId}:{$compProductId}";
+                    if (! isset($requiredQuantities[$key])) {
+                        $requiredQuantities[$key] = [
+                            'warehouse_id' => $bomWarehouseId,
+                            'product_id' => $compProductId,
                             'name' => $component['product_name'],
                             'qty' => 0.0,
                         ];
                     }
-                    $requiredQuantities[$compProductId]['qty'] += $component['base_quantity'];
+                    $requiredQuantities[$key]['qty'] += $component['base_quantity'];
                 }
             } else {
                 $productId = (int) $item->product_id;
-                if (! isset($requiredQuantities[$productId])) {
-                    $requiredQuantities[$productId] = [
+                $warehouseId = (int) $invoice->warehouse_id;
+                $key = "{$warehouseId}:{$productId}";
+                if (! isset($requiredQuantities[$key])) {
+                    $requiredQuantities[$key] = [
+                        'warehouse_id' => $warehouseId,
+                        'product_id' => $productId,
                         'name' => $product->name ?? "صنف رقم {$productId}",
                         'qty' => 0.0,
                     ];
                 }
-                $requiredQuantities[$productId]['qty'] += $soldBaseQty;
+                $requiredQuantities[$key]['qty'] += $soldBaseQty;
             }
         }
 
-        foreach ($requiredQuantities as $productId => $demand) {
-            $currentStock = (float) ProductStock::where('warehouse_id', $invoice->warehouse_id)
-                ->where('product_id', $productId)
+        foreach ($requiredQuantities as $demand) {
+            $currentStock = (float) ProductStock::where('warehouse_id', $demand['warehouse_id'])
+                ->where('product_id', $demand['product_id'])
                 ->sum('quantity');
 
             if (round($currentStock - $demand['qty'], 4) < 0) {
@@ -965,23 +1031,30 @@ class SalesInvoiceService
 
     protected function calculateUnitCostPrice(int $productId, ?int $unitId): float
     {
+        $product = Product::find($productId);
+        if (! $product) {
+            return 0.0;
+        }
+
         $productUnit = $this->resolveProductUnit($productId, $unitId);
         $conversionFactor = $productUnit && (float) $productUnit->conversion_factor > 0
             ? (float) $productUnit->conversion_factor
             : 1.0;
 
-        $bom = $this->getActiveProductBom($productId);
-        if ($bom && $bom->items->isNotEmpty()) {
-            $components = $this->decomposeBomItems($bom, $conversionFactor);
-            $unitCost = 0.0;
-            foreach ($components as $component) {
-                $unitCost += ($component['quantity'] * $component['unit_cost']);
-            }
+        if ($product->deductsBomOnSale()) {
+            $bom = $this->getActiveProductBom($productId);
+            if ($bom && $bom->items->isNotEmpty()) {
+                $components = $this->decomposeBomItems($bom, $conversionFactor);
+                $unitCost = 0.0;
+                foreach ($components as $component) {
+                    $unitCost += ($component['quantity'] * $component['unit_cost']);
+                }
 
-            return round($unitCost, 4);
+                return round($unitCost, 4);
+            }
         }
 
-        $baseCost = (float) Product::where('id', $productId)->value('cost_price');
+        $baseCost = (float) $product->cost_price;
 
         return round($baseCost * $conversionFactor, 4);
     }

@@ -78,12 +78,14 @@ class ChartOfAccountsSeeder extends Seeder
             ['code' => '212', 'name' => 'الضرائب والرسوم المستحقة', 'type' => 'liability', 'nature' => 'credit', 'is_transactional' => false, 'parent_code' => '21'],
             ['code' => '21201', 'name' => 'ضريبة القيمة المضافة (مخرجات/مبيعات)', 'type' => 'liability', 'nature' => 'credit', 'is_transactional' => true, 'parent_code' => '212'],
             ['code' => '21202', 'name' => 'ضريبة الخصم والإضافة', 'type' => 'liability', 'nature' => 'credit', 'is_transactional' => true, 'parent_code' => '212'],
+            ['code' => '21203', 'name' => 'ضريبة الدخل الشخصي (كسب العمل)', 'type' => 'liability', 'nature' => 'credit', 'is_transactional' => true, 'parent_code' => '212'],
 
             // 213. مستحقات الموظفين (HR)
             ['code' => '213', 'name' => 'مستحقات الموظفين', 'type' => 'liability', 'nature' => 'credit', 'is_transactional' => false, 'parent_code' => '21'],
             ['code' => '21301', 'name' => 'رواتب وأجور مستحقة الدفع', 'type' => 'liability', 'nature' => 'credit', 'is_transactional' => true, 'parent_code' => '213'],
             ['code' => '21302', 'name' => 'التأمينات الاجتماعية - ذمم (حصة الموظف)', 'type' => 'liability', 'nature' => 'credit', 'is_transactional' => true, 'parent_code' => '213'],
             ['code' => '21303', 'name' => 'التزامات التأمينات (حصة الشركة)', 'type' => 'liability', 'nature' => 'credit', 'is_transactional' => true, 'parent_code' => '213'],
+            ['code' => '21304', 'name' => 'ذمم استقطاعات موظفين لصالح جهات أخرى', 'type' => 'liability', 'nature' => 'credit', 'is_transactional' => true, 'parent_code' => '213'],
 
             // 214. التزامات متداولة أخرى
             ['code' => '214', 'name' => 'التزامات متداولة أخرى', 'type' => 'liability', 'nature' => 'credit', 'is_transactional' => false, 'parent_code' => '21'],
@@ -136,6 +138,7 @@ class ChartOfAccountsSeeder extends Seeder
             ['code' => '6107', 'name' => 'مصروف التأمينات (حصة الشركة)', 'type' => 'expense', 'nature' => 'debit', 'is_transactional' => true, 'parent_code' => '61'],
             ['code' => '6108', 'name' => 'مصروف الإيجارات والكهرباء', 'type' => 'expense', 'nature' => 'debit', 'is_transactional' => true, 'parent_code' => '61'],
             ['code' => '6109', 'name' => 'العمولات والمصاريف البنكية', 'type' => 'expense', 'nature' => 'debit', 'is_transactional' => true, 'parent_code' => '61'],
+            ['code' => '6110', 'name' => 'مصروف بدلات ومزايا أخرى للموظفين', 'type' => 'expense', 'nature' => 'debit', 'is_transactional' => true, 'parent_code' => '61'],
 
             // 62. الإهلاك
             ['code' => '62', 'name' => 'مصروفات الإهلاك', 'type' => 'expense', 'nature' => 'debit', 'is_transactional' => false, 'parent_code' => '6'],

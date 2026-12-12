@@ -112,6 +112,7 @@
 │   │   │   │   ├── 2026_10_04_161622_add_paper_ref_to_vouchers_table.php
 │   │   │   │   ├── 2026_10_04_181718_add_bank_ref_number_to_vouchers_table.php
 │   │   │   │   ├── 2026_11_21_102459_make_branch_id_nullable_in_vouchers_table.php
+│   │   │   │   ├── 2026_12_11_135811_add_is_system_and_soft_deletes_to_account_mappings_table.php
 │   │   │   ├── [DIR] Seeders
 │   │   │   │   ├── AccountMappingSeeder.php
 │   │   │   │   ├── AccountingPermissionsSeeder.php
@@ -144,6 +145,7 @@
 │   │   │   │   ├── ReportController.php
 │   │   │   │   ├── VoucherController.php
 │   │   │   ├── [DIR] Requests
+│   │   │   │   ├── StoreAccountMappingRequest.php
 │   │   │   │   ├── StoreAccountRequest.php
 │   │   │   │   ├── StoreBankAccountRequest.php
 │   │   │   │   ├── StoreBoxRequest.php
@@ -192,6 +194,7 @@
 │   │   │   ├── Voucher.php
 │   │   │   ├── VoucherDetail.php
 │   │   ├── [DIR] Policies
+│   │   │   ├── AccountMappingPolicy.php
 │   │   │   ├── AccountPolicy.php
 │   │   │   ├── BankAccountPolicy.php
 │   │   │   ├── BoxPolicy.php
@@ -455,6 +458,16 @@
 │   │   │   │   ├── 2026_11_22_161915_create_hr_employee_disciplinary_actions_table.php
 │   │   │   │   ├── 2026_11_22_161924_add_disciplinary_action_id_to_hr_payroll_inputs_table.php
 │   │   │   │   ├── 2026_11_25_134244_add_disbursement_fields_to_payroll_tables.php
+│   │   │   │   ├── 2026_12_11_104757_create_salary_rule_brackets_table.php
+│   │   │   │   ├── 2026_12_11_104800_add_deduction_stage_to_salary_rules_table.php
+│   │   │   │   ├── 2026_12_11_104802_add_salary_rule_id_to_hr_payroll_inputs_table.php
+│   │   │   │   ├── 2026_12_11_104805_create_hr_contract_salary_rules_table.php
+│   │   │   │   ├── 2026_12_11_104808_add_payment_method_to_employees_table.php
+│   │   │   │   ├── 2026_12_11_104810_add_cumulative_and_disbursement_sources_to_payroll_tables.php
+│   │   │   │   ├── 2026_12_11_104814_create_hr_payslip_settlements_table.php
+│   │   │   │   ├── 2026_12_11_132306_add_number_to_payroll_batches_table.php
+│   │   │   │   ├── 2026_12_11_132309_add_voucher_id_to_hr_payslip_settlements_table.php
+│   │   │   │   ├── 2026_12_11_181234_add_direct_accounts_to_salary_rules_table.php
 │   │   │   ├── [DIR] Seeders
 │   │   │   │   ├── HRPermissionsSeeder.php
 │   │   │   │   ├── SalaryRulesSeeder.php
@@ -463,11 +476,14 @@
 │   │   │   │   ├── ViolationTypeSeeder.php
 │   │   │   │   ├── WorkingScheduleSeeder.php
 │   │   ├── [DIR] Enums
+│   │   │   ├── DeductionStage.php
 │   │   │   ├── DepartmentType.php
+│   │   │   ├── DisbursementMode.php
 │   │   │   ├── EmployeeStatus.php
 │   │   │   ├── EmploymentType.php
 │   │   │   ├── Gender.php
 │   │   │   ├── MaritalStatus.php
+│   │   │   ├── PaymentMethod.php
 │   │   │   ├── PayrollRunType.php
 │   │   │   ├── SalaryFrequency.php
 │   │   │   ├── SalaryRuleCategory.php
@@ -542,6 +558,7 @@
 │   │   │   │   │   ├── StoreLeavePassRequest.php
 │   │   │   │   │   ├── UpdateLeavePassRequest.php
 │   │   │   │   ├── [DIR] Loan
+│   │   │   │   │   ├── DisburseLoanRequest.php
 │   │   │   │   │   ├── StoreLoanRequest.php
 │   │   │   │   │   ├── UpdateLoanRequest.php
 │   │   │   │   ├── [DIR] OvertimePolicy
@@ -555,6 +572,7 @@
 │   │   │   │   │   ├── StorePayPeriodRequest.php
 │   │   │   │   │   ├── UpdatePayPeriodRequest.php
 │   │   │   │   ├── [DIR] Payroll
+│   │   │   │   │   ├── DisbursePayrollBatchRequest.php
 │   │   │   │   │   ├── GetEligibleEmployeesRequest.php
 │   │   │   │   │   ├── PayrollSummaryRequest.php
 │   │   │   │   │   ├── PostPayrollBatchRequest.php
@@ -614,6 +632,7 @@
 │   │   │   ├── BiometricPunch.php
 │   │   │   ├── CalendarException.php
 │   │   │   ├── Contract.php
+│   │   │   ├── ContractSalaryRule.php
 │   │   │   ├── Custody.php
 │   │   │   ├── Department.php
 │   │   │   ├── Employee.php
@@ -633,8 +652,10 @@
 │   │   │   ├── PayrollBatch.php
 │   │   │   ├── PayrollInput.php
 │   │   │   ├── Payslip.php
+│   │   │   ├── PayslipSettlement.php
 │   │   │   ├── Position.php
 │   │   │   ├── SalaryRule.php
+│   │   │   ├── SalaryRuleBracket.php
 │   │   │   ├── SalaryStructure.php
 │   │   │   ├── Shift.php
 │   │   │   ├── ShiftOverride.php
@@ -687,6 +708,8 @@
 │   │   │   ├── TimeEvaluationService.php
 │   │   │   ├── VisitorService.php
 │   │   │   ├── WorkingScheduleService.php
+│   │   ├── [DIR] Support
+│   │   │   ├── SafeFormulaEvaluator.php
 │   ├── [DIR] Inventory
 │   │   ├── [DIR] Database
 │   │   │   ├── [DIR] Migrations

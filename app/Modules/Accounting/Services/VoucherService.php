@@ -8,13 +8,20 @@ use App\Modules\Accounting\Enums\EntryStatus;
 use App\Modules\Accounting\Enums\VoucherStatus;
 use App\Modules\Accounting\Enums\VoucherType;
 use App\Modules\Accounting\Models\Account;
+use App\Modules\Accounting\Models\AccountMapping;
 use App\Modules\Accounting\Models\BankAccount;
 use App\Modules\Accounting\Models\Box;
 use App\Modules\Accounting\Models\CostCenter;
 use App\Modules\Accounting\Models\JournalEntry;
 use App\Modules\Accounting\Models\JournalEntryDetail;
 use App\Modules\Accounting\Models\Voucher;
+use App\Modules\Accounting\Models\VoucherDetail;
 use App\Modules\Core\Services\SequenceService;
+use App\Modules\HR\Models\Employee;
+use App\Modules\HR\Models\Loan;
+use App\Modules\HR\Models\PayrollBatch;
+use App\Modules\HR\Models\Payslip;
+use App\Modules\HR\Models\PayslipSettlement;
 use App\Modules\Purchasing\Enums\BillStatus;
 use App\Modules\Purchasing\Models\PurchaseBill;
 use Carbon\Carbon;
@@ -449,40 +456,71 @@ class VoucherService
     }
 
     /**
-     * تسوية المستندات والفواتير المرتبطة بسطور السند
+     * تسوية المستندات والفواتير وقسائم الرواتب المفتوحة المرتبطة بسطور السند
      */
     protected function settleReferencedDocuments(Voucher $voucher): void
     {
         $voucher->loadMissing('details.reference');
 
+        $isPayment = ($voucher->type === VoucherType::Payment);
+        $salariesPayableAccountId = null;
+        $hasEmployeeLines = $isPayment && $voucher->details->contains(
+            fn (VoucherDetail $detail): bool => $this->isEmployeeParty($detail->party_type) && ! empty($detail->party_id)
+        );
+
+        if ($hasEmployeeLines) {
+            $salariesPayableAccountId = $this->resolveSalariesPayableAccountId(
+                $voucher->branch_id ? (int) $voucher->branch_id : null
+            );
+        }
+
         foreach ($voucher->details as $detail) {
-            if (! $detail->reference_type || ! $detail->reference_id) {
-                continue;
+            if ($detail->reference_type && $detail->reference_id) {
+                $reference = $detail->reference;
+
+                if ($reference instanceof PurchaseBill) {
+                    $settledAmount = (float) $detail->amount;
+                    $newPaidAmount = round((float) $reference->paid_amount + $settledAmount, 4);
+                    $newRemainingAmount = max(0.0, round((float) $reference->total_amount - $newPaidAmount, 4));
+
+                    $newStatus = $newRemainingAmount <= 0.0001
+                        ? BillStatus::PAID
+                        : BillStatus::PARTIALLY_PAID;
+
+                    $reference->update([
+                        'paid_amount'      => $newPaidAmount,
+                        'remaining_amount' => $newRemainingAmount,
+                        'status'           => $newStatus,
+                        'updated_by'       => Auth::id() ?? $voucher->created_by,
+                    ]);
+                } elseif ($isPayment && $reference instanceof Loan && $reference->status === 'approved') {
+                    $reference->update([
+                        'status'     => 'paid_to_employee',
+                        'voucher_id' => $voucher->id,
+                    ]);
+                }
             }
 
-            $reference = $detail->reference;
-
-            if ($reference instanceof PurchaseBill) {
-                $settledAmount = (float) $detail->amount;
-                $newPaidAmount = round((float) $reference->paid_amount + $settledAmount, 4);
-                $newRemainingAmount = max(0.0, round((float) $reference->total_amount - $newPaidAmount, 4));
-
-                $newStatus = $newRemainingAmount <= 0.0001
-                    ? BillStatus::PAID
-                    : BillStatus::PARTIALLY_PAID;
-
-                $reference->update([
-                    'paid_amount'      => $newPaidAmount,
-                    'remaining_amount' => $newRemainingAmount,
-                    'status'           => $newStatus,
-                    'updated_by'       => Auth::id() ?? $voucher->created_by,
-                ]);
+            // تسوية قسائم الرواتب المفتوحة للموظف (FIFO) عند ترحيل سند صرف على حساب الرواتب المستحقة (21301)
+            if (
+                $isPayment
+                && $salariesPayableAccountId !== null
+                && (int) $detail->account_id === $salariesPayableAccountId
+                && $this->isEmployeeParty($detail->party_type)
+                && ! empty($detail->party_id)
+            ) {
+                $this->settleEmployeePayslipsFromVoucher(
+                    $voucher,
+                    $detail,
+                    (int) $detail->party_id,
+                    (float) $detail->amount
+                );
             }
         }
     }
 
     /**
-     * عكس تسوية المستندات والفواتير المرتبطة بسطور السند عند التعديل أو الحذف
+     * عكس تسوية المستندات والفواتير وقسائم الرواتب المرتبطة بسطور السند عند إلغاء الترحيل أو التعديل أو الحذف
      */
     protected function reverseReferencedDocuments(Voucher $voucher): void
     {
@@ -514,6 +552,157 @@ class VoucherService
 
                 $reference->update($updatePayload);
             }
+        }
+
+        // حماية وعكس ربط سلف الموظفين المرتبطة بسند الصرف
+        $linkedLoans = Loan::with('employee:id,full_name')
+            ->where('voucher_id', $voucher->id)
+            ->lockForUpdate()
+            ->get();
+
+        foreach ($linkedLoans as $linkedLoan) {
+            $hasDeductedInstallments = $linkedLoan->installments()
+                ->where('status', 'deducted')
+                ->exists();
+
+            if ($hasDeductedInstallments) {
+                $empName = $linkedLoan->employee?->full_name ?? "#{$linkedLoan->employee_id}";
+                throw new Exception(
+                    "لا يمكن إلغاء ترحيل أو تعديل سند الصرف ({$voucher->number}) لأنه مرتبط بسلفة الموظف ({$empName}) وقد تم خصم قسط واحد أو أكثر منها في مسيرات الرواتب."
+                );
+            }
+
+            if ($linkedLoan->status === 'paid_to_employee') {
+                $linkedLoan->update([
+                    'status'     => 'approved',
+                    'voucher_id' => null,
+                ]);
+            }
+        }
+
+        // عكس أي تسويات نفذها هذا السند على قسائم الرواتب المفتوحة واستعادة أرصدتها المتبقية
+        $payslipSettlements = PayslipSettlement::where('voucher_id', $voucher->id)
+            ->lockForUpdate()
+            ->get();
+
+        foreach ($payslipSettlements as $settlement) {
+            $targetPayslip = Payslip::whereKey($settlement->target_payslip_id)
+                ->lockForUpdate()
+                ->first();
+
+            if ($targetPayslip) {
+                $targetPayslip->update([
+                    'remaining_amount' => round((float) $targetPayslip->remaining_amount + (float) $settlement->amount, 2),
+                ]);
+            }
+
+            $settlement->forceDelete();
+        }
+    }
+
+    /**
+     * التحقق مما إذا كان الطرف يمثل موظفاً (يدعم الصيغتين الكاملة والقديمة)
+     */
+    protected function isEmployeeParty(?string $partyType): bool
+    {
+        return $partyType !== null && in_array($partyType, [Employee::class, 'employee'], true);
+    }
+
+    /**
+     * جلب معرف حساب الرواتب المستحقة (hr_salaries_payable) بأمان دون تعطيل السندات غير المرتبطة بالموارد البشرية
+     */
+    protected function resolveSalariesPayableAccountId(?int $branchId): ?int
+    {
+        $accountId = AccountMapping::query()
+            ->where('key', 'hr_salaries_payable')
+            ->where(function ($query) use ($branchId): void {
+                if ($branchId !== null) {
+                    $query->where('branch_id', $branchId)
+                        ->orWhereNull('branch_id');
+                } else {
+                    $query->whereNull('branch_id');
+                }
+            })
+            ->orderByDesc('branch_id')
+            ->value('account_id');
+
+        return $accountId !== null ? (int) $accountId : null;
+    }
+
+    /**
+     * تصفية قسائم الرواتب المفتوحة للموظف من سند صرف محاسبي (أولوية للمرجع المحدد إن وجد ثم FIFO للأقدم)
+     */
+    protected function settleEmployeePayslipsFromVoucher(
+        Voucher $voucher,
+        VoucherDetail $detail,
+        int $employeeId,
+        float $amount
+    ): void {
+        $remainingToApply = round($amount, 2);
+        if ($remainingToApply <= 0.0) {
+            return;
+        }
+
+        $candidatePayslips = collect();
+
+        if ($detail->reference_type === Payslip::class && $detail->reference_id) {
+            $referencedPayslips = Payslip::where('payslips.id', (int) $detail->reference_id)
+                ->where('payslips.employee_id', $employeeId)
+                ->where('payslips.remaining_amount', '>', 0)
+                ->whereHas('batch', fn ($q) => $q->where('status', 'posted'))
+                ->lockForUpdate()
+                ->get();
+
+            $candidatePayslips = $candidatePayslips->merge($referencedPayslips);
+        } elseif ($detail->reference_type === PayrollBatch::class && $detail->reference_id) {
+            $batchPayslips = Payslip::where('payslips.payroll_batch_id', (int) $detail->reference_id)
+                ->where('payslips.employee_id', $employeeId)
+                ->where('payslips.remaining_amount', '>', 0)
+                ->whereHas('batch', fn ($q) => $q->where('status', 'posted'))
+                ->orderBy('payslips.id', 'asc')
+                ->lockForUpdate()
+                ->get();
+
+            $candidatePayslips = $candidatePayslips->merge($batchPayslips);
+        }
+
+        $excludedIds = $candidatePayslips->pluck('id')->all();
+
+        $fifoPayslips = Payslip::where('payslips.employee_id', $employeeId)
+            ->when(! empty($excludedIds), fn ($q) => $q->whereNotIn('payslips.id', $excludedIds))
+            ->where('payslips.remaining_amount', '>', 0)
+            ->whereHas('batch', fn ($q) => $q->where('status', 'posted'))
+            ->orderBy('payslips.id', 'asc')
+            ->lockForUpdate()
+            ->get();
+
+        $openPayslips = $candidatePayslips->merge($fifoPayslips);
+
+        foreach ($openPayslips as $openPayslip) {
+            if ($remainingToApply <= 0.0001) {
+                break;
+            }
+
+            $oldRemaining = round((float) $openPayslip->remaining_amount, 2);
+            $applied = round(min($oldRemaining, $remainingToApply), 2);
+
+            if ($applied <= 0.0) {
+                continue;
+            }
+
+            $openPayslip->update([
+                'remaining_amount' => round(max(0.0, $oldRemaining - $applied), 2),
+            ]);
+
+            PayslipSettlement::create([
+                'source_batch_id'   => null,
+                'voucher_id'        => $voucher->id,
+                'target_payslip_id' => $openPayslip->id,
+                'employee_id'       => $employeeId,
+                'amount'            => $applied,
+            ]);
+
+            $remainingToApply = round($remainingToApply - $applied, 2);
         }
     }
 }

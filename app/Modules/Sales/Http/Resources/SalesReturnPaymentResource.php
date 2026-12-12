@@ -37,7 +37,9 @@ class SalesReturnPaymentResource extends JsonResource
             'notes' => $this->notes,
             'creator' => [
                 'id' => $this->created_by,
-                'name' => $this->creator?->name,
+                'name' => $this->creator?->full_name ?: $this->creator?->username,
+                'full_name' => $this->creator?->full_name,
+                'username' => $this->creator?->username,
             ],
             'created_at' => $this->created_at?->toIso8601String(),
             'updated_at' => $this->updated_at?->toIso8601String(),

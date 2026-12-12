@@ -16,7 +16,9 @@ class PosShiftResource extends JsonResource
             'shift_number' => $this->shift_number,
             'user' => [
                 'id' => $this->user_id,
-                'name' => $this->user?->name,
+                'name' => $this->user?->full_name ?: $this->user?->username,
+                'full_name' => $this->user?->full_name,
+                'username' => $this->user?->username,
             ],
             'pos_terminal_id' => $this->pos_terminal_id,
             'terminal' => $this->whenLoaded(
@@ -41,7 +43,9 @@ class PosShiftResource extends JsonResource
             'closed_at' => $this->closed_at?->toIso8601String(),
             'closed_by' => [
                 'id' => $this->closed_by,
-                'name' => $this->closedBy?->name,
+                'name' => $this->closedBy?->full_name ?: $this->closedBy?->username,
+                'full_name' => $this->closedBy?->full_name,
+                'username' => $this->closedBy?->username,
             ],
             'notes' => $this->notes,
             'created_at' => $this->created_at?->toIso8601String(),

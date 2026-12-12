@@ -8,6 +8,7 @@ use App\Modules\HR\Enums\Gender;
 use App\Modules\HR\Enums\MaritalStatus;
 use App\Modules\HR\Enums\EmploymentType;
 use App\Modules\HR\Enums\EmployeeStatus;
+use App\Modules\HR\Enums\PaymentMethod;
 
 class UpdateEmployeeRequest extends FormRequest
 {
@@ -59,6 +60,7 @@ class UpdateEmployeeRequest extends FormRequest
             'gender' => ['nullable', Rule::enum(Gender::class)],
             'marital_status' => ['nullable', Rule::enum(MaritalStatus::class)],
             'employment_type' => ['required', Rule::enum(EmploymentType::class)],
+            'payment_method'  => ['nullable', Rule::enum(PaymentMethod::class)],
 
             // إضافة حالة الموظف لأن التعديل غالباً يتضمن تغيير الحالة (استقال، إجازة...)
             'status' => ['required', Rule::enum(EmployeeStatus::class)],

@@ -32,6 +32,7 @@ class UpdatePosTerminalRequest extends FormRequest
             'name' => ['sometimes', 'required', 'string', 'max:150'],
             'branch_id' => ['nullable', 'integer'],
             'warehouse_id' => ['sometimes', 'required', 'integer', 'exists:inventory_warehouses,id'],
+            'bom_warehouse_id' => ['nullable', 'integer', 'exists:inventory_warehouses,id'],
             'cost_center_id' => [
                 'nullable',
                 'integer',
@@ -71,6 +72,7 @@ class UpdatePosTerminalRequest extends FormRequest
             'settings.enable_delivery_fee' => ['sometimes', 'boolean'],
             'settings.enable_quick_items' => ['sometimes', 'boolean'],
             'settings.auto_print_receipt' => ['sometimes', 'boolean'],
+            'settings.stock_enforcement_mode' => ['sometimes', 'string', Rule::in(PosTerminal::STOCK_ENFORCEMENT_MODES)],
             'is_active' => ['sometimes', 'boolean'],
         ];
     }
@@ -82,6 +84,8 @@ class UpdatePosTerminalRequest extends FormRequest
             'name.required' => 'اسم نقطة البيع مطلوب.',
             'warehouse_id.required' => 'يجب تحديد المستودع المرتبط بنقطة البيع.',
             'warehouse_id.exists' => 'المستودع المحدد غير موجود بالنظام.',
+            'bom_warehouse_id.exists' => 'مستودع المواد الأولية المحدد غير موجود بالنظام.',
+            'settings.stock_enforcement_mode.in' => 'سياسة الرقابة المخزنية المحددة غير صالحة.',
             'cost_center_id.exists' => 'مركز التكلفة المحدد غير موجود بالنظام.',
             'price_list_id.exists' => 'قائمة الأسعار المحددة غير موجودة بالنظام.',
             'box_id.exists' => 'الصندوق النقدي المحدد غير موجود بالنظام.',

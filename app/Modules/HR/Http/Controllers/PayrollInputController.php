@@ -41,7 +41,7 @@ class PayrollInputController extends Controller
 
         /** @var User|null $user */
         $user = Auth::user();
-        $query = PayrollInput::with(['employee', 'creator', 'disciplinaryAction']);
+        $query = PayrollInput::with(['employee', 'salaryRule', 'creator', 'disciplinaryAction']);
 
         // فلترة بوابة الخدمة الذاتية (ESS)
         // إذا لم يكن لديه صلاحية الإدارة أو العرض العام، يرى مدخلاته الشخصية فقط
@@ -49,9 +49,13 @@ class PayrollInputController extends Controller
             $query->where('employee_id', $user->employee_id);
         }
 
-        // إمكانية الفلترة (حسب الموظف، النوع، أو الحالة)
+        // إمكانية الفلترة (حسب الموظف، القاعدة، النوع، أو الحالة)
         if ($request->filled('employee_id')) {
             $query->where('employee_id', $request->employee_id);
+        }
+
+        if ($request->filled('salary_rule_id')) {
+            $query->where('salary_rule_id', $request->salary_rule_id);
         }
 
         if ($request->filled('type')) {
@@ -78,12 +82,13 @@ class PayrollInputController extends Controller
                 (float) $data['amount'],
                 $data['date'],
                 $data['reason'] ?? null,
-                Auth::id()
+                Auth::id(),
+                isset($data['salary_rule_id']) ? (int) $data['salary_rule_id'] : null
             );
 
             return response()->json([
                 'message' => 'تم تسجيل الحركة المالية بنجاح.',
-                'data' => new PayrollInputResource($payrollInput->load(['employee', 'creator', 'disciplinaryAction']))
+                'data' => new PayrollInputResource($payrollInput->load(['employee', 'salaryRule', 'creator', 'disciplinaryAction']))
             ], 201);
 
         } catch (\Exception $e) {
@@ -97,7 +102,7 @@ class PayrollInputController extends Controller
     public function show(PayrollInput $payrollInput): PayrollInputResource
     {
         // تم الفحص تلقائياً عبر PayrollInputPolicy@view
-        return new PayrollInputResource($payrollInput->load(['employee', 'creator', 'disciplinaryAction']));
+        return new PayrollInputResource($payrollInput->load(['employee', 'salaryRule', 'creator', 'disciplinaryAction']));
     }
 
     /**
@@ -118,7 +123,7 @@ class PayrollInputController extends Controller
 
         return response()->json([
             'message' => 'تم تحديث الحركة المالية بنجاح.',
-            'data' => new PayrollInputResource($payrollInput->load(['employee', 'creator', 'disciplinaryAction']))
+            'data' => new PayrollInputResource($payrollInput->load(['employee', 'salaryRule', 'creator', 'disciplinaryAction']))
         ], 200);
     }
 

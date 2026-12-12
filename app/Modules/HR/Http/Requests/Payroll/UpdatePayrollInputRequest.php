@@ -16,10 +16,11 @@ class UpdatePayrollInputRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'type'   => ['sometimes', 'required', 'in:bonus,penalty,allowance,deduction'],
-            'amount' => ['sometimes', 'required', 'numeric', 'min:1'],
-            'date'   => ['sometimes', 'required', 'date'],
-            'reason' => ['sometimes', 'required', 'string', 'max:255'],
+            'salary_rule_id' => ['sometimes', 'nullable', 'integer', 'exists:salary_rules,id'],
+            'type'           => ['sometimes', 'required', 'in:bonus,penalty,allowance,deduction'],
+            'amount'         => ['sometimes', 'required', 'numeric', 'min:0.01'],
+            'date'           => ['sometimes', 'required', 'date'],
+            'reason'         => ['sometimes', 'required', 'string', 'max:255'],
         ];
     }
 

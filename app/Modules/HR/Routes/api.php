@@ -136,6 +136,7 @@ Route::middleware('auth:sanctum')
 
     // السلف والعهد
     Route::post('loans/{loan}/approve', [LoanController::class, 'approve']);
+    Route::post('loans/{loan}/reject', [LoanController::class, 'reject']);
     Route::post('loans/{loan}/mark-as-paid', [LoanController::class, 'markAsPaid']);
     Route::apiResource('loans', LoanController::class);
 
@@ -215,6 +216,7 @@ Route::middleware('auth:sanctum')
         Route::post('summary', [PayrollController::class, 'getSummary']);
         Route::get('processed-employees', [PayrollController::class, 'getProcessedEmployees']);
         Route::get('batches/{batchId}/export-bank', [PayrollController::class, 'exportBankFile']);
+        Route::get('batches/{batchId}/export-cash', [PayrollController::class, 'exportCashSheet']);
 
         // معاينة الراتب (Preview)
         Route::post('preview', [PayrollController::class, 'preview'])
@@ -222,6 +224,10 @@ Route::middleware('auth:sanctum')
 
         // اعتماد وترحيل الرواتب أو تحديث مسير قائم (Post / Update Batch)
         Route::post('post-batch', [PayrollController::class, 'postBatch'])
+            ->middleware('can:hr.payroll.post');
+
+        // تسجيل وترحيل الصرف المحاسبي المباشر من داخل المسير (بنك/خزينة)
+        Route::post('batches/{batchId}/disburse', [PayrollController::class, 'disburseBatch'])
             ->middleware('can:hr.payroll.post');
 
         // إلغاء والتراجع عن مسير الرواتب المعتمد وعكس القيد المحاسبي (Rollback Batch)
