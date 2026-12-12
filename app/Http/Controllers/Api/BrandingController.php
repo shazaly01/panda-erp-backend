@@ -19,6 +19,7 @@ class BrandingController extends Controller
             'logo_full_url' => asset(config('branding.logo_full')),
             'logo_mini_url' => asset(config('branding.logo_mini')),
             'favicon_url' => asset(config('branding.favicon')),
+            'hidden_modules' => config('branding.hidden_modules', []),
         ];
 
         return BrandingResource::make($brandingData);

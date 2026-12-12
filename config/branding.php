@@ -23,4 +23,6 @@ return [
 
     'favicon' => env('APP_FAVICON', 'branding/default/favicon.ico'),
 
+    'hidden_modules' => array_values(array_filter(array_map('trim', explode(',', strtolower((string) env('HIDDEN_MODULES', '')))))),
+
 ];

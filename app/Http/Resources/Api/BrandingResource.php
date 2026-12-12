@@ -20,6 +20,7 @@ class BrandingResource extends JsonResource
             'logo_full_url' => $this['logo_full_url'],
             'logo_mini_url' => $this['logo_mini_url'],
             'favicon_url' => $this['favicon_url'],
+            'hidden_modules' => $this['hidden_modules'] ?? [],
         ];
     }
 }
