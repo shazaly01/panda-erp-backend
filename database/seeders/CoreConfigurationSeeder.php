@@ -99,6 +99,15 @@ class CoreConfigurationSeeder extends Seeder
                 'current_year' => $now->year,
                 'current_month' => $now->month,
             ],
+            [
+                'model' => 'hr_custody',
+                'branch_id' => null,
+                'format' => 'CUS-{Y}-{0000}',
+                'reset_frequency' => 'yearly',
+                'next_value' => 1,
+                'current_year' => $now->year,
+                'current_month' => $now->month,
+            ],
 
             // ==========================================
             // 4. المبيعات (Sales Module)

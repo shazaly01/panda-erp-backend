@@ -12,6 +12,8 @@ use App\Modules\HR\Http\Controllers\SalaryStructureController;
 use App\Modules\HR\Http\Controllers\PayrollController;
 use App\Modules\HR\Http\Controllers\LeaveRequestController;
 use App\Modules\HR\Http\Controllers\LoanController;
+use App\Modules\HR\Http\Controllers\CustodyController;
+use App\Modules\HR\Http\Controllers\CustodyCategoryController;
 use App\Modules\HR\Http\Controllers\AttendanceLogController;
 use App\Modules\HR\Http\Controllers\ManagerAttendanceController;
 use App\Modules\HR\Http\Controllers\PayrollInputController;
@@ -139,6 +141,22 @@ Route::middleware('auth:sanctum')
     Route::post('loans/{loan}/reject', [LoanController::class, 'reject']);
     Route::post('loans/{loan}/mark-as-paid', [LoanController::class, 'markAsPaid']);
     Route::apiResource('loans', LoanController::class);
+
+    // العهد العينية (الآلات والمعدات والأجهزة)
+    Route::apiResource('custody-categories', CustodyCategoryController::class)
+        ->parameters(['custody-categories' => 'custody_category']);
+    Route::get('custodies/summary', [CustodyController::class, 'summary']);
+    Route::post('custodies/from-purchase-issue', [CustodyController::class, 'createFromPurchaseIssue']);
+    Route::get('employees/{employeeId}/custody-clearance', [CustodyController::class, 'employeeClearance']);
+    Route::post('custodies/{custody}/assign', [CustodyController::class, 'assign']);
+    Route::post('custodies/{custody}/return', [CustodyController::class, 'returnFromEmployee']);
+    Route::post('custodies/{custody}/transfer', [CustodyController::class, 'transfer']);
+    Route::post('custodies/{custody}/maintenance-in', [CustodyController::class, 'sendToMaintenance']);
+    Route::post('custodies/{custody}/maintenance-out', [CustodyController::class, 'returnFromMaintenance']);
+    Route::post('custodies/{custody}/mark-damaged', [CustodyController::class, 'markAsDamaged']);
+    Route::post('custodies/{custody}/mark-lost', [CustodyController::class, 'markAsLost']);
+    Route::post('custodies/{custody}/retire', [CustodyController::class, 'retire']);
+    Route::apiResource('custodies', CustodyController::class);
 
     // -------------------------------------------
     // الجدولة والورديات (Scheduling & Shifts)

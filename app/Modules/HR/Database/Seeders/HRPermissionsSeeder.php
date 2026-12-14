@@ -127,6 +127,23 @@ class HRPermissionsSeeder extends Seeder
                 'title' => 'السلف والقروض للموظفين',
                 'actions' => ['view' => 'عرض', 'manage' => 'إدارة كاملة', 'approve' => 'اعتماد', 'request' => 'تقديم طلب'],
             ],
+            'custodies' => [
+                'title' => 'العهد العينية (الآلات والمعدات)',
+                'actions' => [
+                    'view' => 'عرض',
+                    'create' => 'إضافة عهدة',
+                    'update' => 'تعديل بيانات العهدة',
+                    'delete' => 'حذف عهدة',
+                    'manage' => 'إدارة حركات العهد (تسليم، إرجاع، نقل، صيانة)',
+                ],
+            ],
+            'custody_categories' => [
+                'title' => 'تصنيفات العهد العينية',
+                'actions' => [
+                    'view' => 'عرض',
+                    'manage' => 'إدارة كاملة',
+                ],
+            ],
             'payroll_inputs' => [
                 'title' => 'المكافآت والجزاءات المباشرة',
                 'actions' => ['view' => 'عرض', 'manage' => 'إدارة كاملة', 'approve' => 'اعتماد'],

@@ -53,6 +53,7 @@ class DocumentController extends Controller
                 'contract' => \App\Modules\HR\Models\Contract::class,
                 'product' => \App\Modules\Inventory\Models\Product::class,
                 'category' => \App\Modules\Inventory\Models\Category::class,
+                'custody' => \App\Modules\HR\Models\Custody::class,
             };
 
             $query->where('documentable_id', request('target_id'))

@@ -26,7 +26,7 @@ class StoreDocumentRequest extends FormRequest
             // نوع المستند الإجباري المعتمد على الـ Enum
             'document_type' => ['required', new Enum(DocumentType::class)],
             // تحديد الجهة المستهدفة داخل الـ ERP برمجياً
-            'target_type' => 'required|in:company,project,employee,contract',
+            'target_type' => 'required|in:company,project,employee,contract,custody',
             'target_id' => [
                 'required',
                 'integer',
@@ -37,6 +37,7 @@ class StoreDocumentRequest extends FormRequest
                         'project' => 'projects',
                         'employee' => 'employees',
                         'contract' => 'contracts',
+                        'custody' => 'hr_custodies',
                         default => null,
                     };
 
@@ -45,7 +46,8 @@ class StoreDocumentRequest extends FormRequest
                             'company' => 'الشركة',
                             'project' => 'المشروع',
                             'employee' => 'الموظف',
-                            'contract' => 'العقد'
+                            'contract' => 'العقد',
+                            'custody' => 'العهدة'
                         ];
                         $fail("سجل {$targetNames[$type]} المختار غير موجود في النظام.");
                     }

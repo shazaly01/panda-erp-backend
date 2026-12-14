@@ -47,6 +47,7 @@ class DocumentService
                     'contract' => \App\Modules\HR\Models\Contract::class,
                     'product' => \App\Modules\Inventory\Models\Product::class,
                     'category' => \App\Modules\Inventory\Models\Category::class,
+                    'custody' => \App\Modules\HR\Models\Custody::class,
                 };
 
                 // 5. تسجيل المستند في قاعدة البيانات ككتلة برمجية مكتملة ومتعقبة تحت هوية المستخدم المنفذ

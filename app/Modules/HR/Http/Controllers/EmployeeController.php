@@ -97,7 +97,31 @@ class EmployeeController extends Controller
 
     public function update(UpdateEmployeeRequest $request, Employee $employee): JsonResponse
     {
-        $employee->update($request->validated());
+        $validated = $request->validated();
+
+        // التحقق من إخلاء طرف العهد العينية قبل إنهاء الخدمة أو الفصل
+        $exitStatuses = [
+            \App\Modules\HR\Enums\EmployeeStatus::EndOfService->value,
+            \App\Modules\HR\Enums\EmployeeStatus::Dismissed->value,
+        ];
+
+        $newStatus = $validated['status'] ?? null;
+        if (
+            $newStatus !== null
+            && in_array($newStatus, $exitStatuses, true)
+            && ! $request->boolean('force_without_clearance')
+        ) {
+            $activeCustodies = \App\Modules\HR\Models\Custody::assignedTo((int) $employee->id)->get(['id', 'code', 'item_name', 'estimated_value']);
+            if ($activeCustodies->isNotEmpty()) {
+                return response()->json([
+                    'message' => "لا يمكن تغيير حالة الموظف قبل إخلاء طرفه؛ لديه عدد ({$activeCustodies->count()}) عهدة عينية غير مُرجعة.",
+                    'active_custodies_count' => $activeCustodies->count(),
+                    'active_custodies' => $activeCustodies,
+                ], 422);
+            }
+        }
+
+        $employee->update($validated);
 
         return response()->json([
             'message' => 'تم تحديث بيانات الموظف بنجاح',
@@ -110,6 +134,13 @@ class EmployeeController extends Controller
         if ($employee->currentContract()->exists()) {
             return response()->json([
                 'message' => 'لا يمكن حذف الموظف لوجود عقد عمل نشط. يرجى إنهاء العقد أولاً.'
+            ], 422);
+        }
+
+        $activeCustodiesCount = \App\Modules\HR\Models\Custody::assignedTo((int) $employee->id)->count();
+        if ($activeCustodiesCount > 0) {
+            return response()->json([
+                'message' => "لا يمكن أرشفة الموظف لوجود عدد ({$activeCustodiesCount}) عهدة عينية بذمته. يرجى إرجاعها أو نقلها أولاً."
             ], 422);
         }
 

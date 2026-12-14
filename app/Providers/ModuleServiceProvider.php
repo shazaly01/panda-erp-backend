@@ -148,6 +148,8 @@ class ModuleServiceProvider extends ServiceProvider
         Gate::policy(\App\Modules\HR\Models\InternshipApplication::class, \App\Modules\HR\Policies\InternshipApplicationPolicy::class);
         Gate::policy(\App\Modules\HR\Models\ViolationType::class, \App\Modules\HR\Policies\ViolationTypePolicy::class);
         Gate::policy(\App\Modules\HR\Models\EmployeeDisciplinaryAction::class, \App\Modules\HR\Policies\EmployeeDisciplinaryActionPolicy::class);
+        Gate::policy(\App\Modules\HR\Models\CustodyCategory::class, \App\Modules\HR\Policies\CustodyCategoryPolicy::class);
+        Gate::policy(\App\Modules\HR\Models\Custody::class, \App\Modules\HR\Policies\CustodyPolicy::class);
     }
 
     /**
