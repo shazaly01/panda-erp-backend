@@ -7,12 +7,15 @@ namespace App\Modules\Sales\Models;
 use App\Models\User;
 use App\Modules\Accounting\Models\CostCenter;
 use App\Modules\Accounting\Models\Currency;
+use App\Modules\Accounting\Enums\VoucherStatus;
+use App\Modules\Accounting\Models\VoucherDetail;
 use App\Modules\Core\Models\Partner;
 use App\Modules\Inventory\Models\Warehouse;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
@@ -160,5 +163,55 @@ class SalesInvoice extends Model
     public function returns(): HasMany
     {
         return $this->hasMany(SalesReturn::class, 'sales_invoice_id');
+    }
+
+    /**
+     * سطور سندات القبض المخصصة لسداد هذه الفاتورة
+     */
+    public function voucherAllocations(): MorphMany
+    {
+        return $this->morphMany(VoucherDetail::class, 'reference', 'reference_type', 'reference_id');
+    }
+
+    /**
+     * إجمالي المسدد من مصدريه المعتمدين: دفعات الفاتورة المباشرة + تخصيصات سندات القبض المرحّلة
+     */
+    public function settledAmount(?int $excludeVoucherId = null): float
+    {
+        $payments = (float) $this->payments()->sum('amount');
+
+        $allocations = (float) $this->voucherAllocations()
+            ->whereHas('voucher', function ($query) use ($excludeVoucherId): void {
+                $query->where('status', VoucherStatus::Posted->value)
+                    ->when($excludeVoucherId, fn ($q) => $q->whereKeyNot($excludeVoucherId));
+            })
+            ->sum('amount');
+
+        return round($payments + $allocations, 2);
+    }
+
+    /**
+     * إعادة احتساب المسدد والمتبقي وحالة السداد من المصدر الموحد
+     * ($pendingAmount: مبلغ سند قيد الترحيل لم تُحدَّث حالته بعد)
+     */
+    public function refreshSettlement(?int $excludeVoucherId = null, float $pendingAmount = 0.0): void
+    {
+        $total = round((float) $this->total_amount, 2);
+        $paid = round($this->settledAmount($excludeVoucherId) + $pendingAmount, 2);
+
+        $this->update([
+            'paid_amount'      => $paid,
+            'remaining_amount' => max(0.0, round($total - $paid, 2)),
+            'payment_status'   => self::resolvePaymentStatus($total, $paid),
+        ]);
+    }
+
+    public static function resolvePaymentStatus(float $total, float $paid): string
+    {
+        if ($total > 0 && $paid >= $total - 0.009) {
+            return 'paid';
+        }
+
+        return $paid > 0 ? 'partially_paid' : 'unpaid';
     }
 }

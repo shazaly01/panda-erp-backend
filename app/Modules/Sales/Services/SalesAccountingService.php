@@ -12,6 +12,8 @@ use App\Modules\Accounting\Models\Currency;
 use App\Modules\Accounting\Models\JournalEntry;
 use App\Modules\Accounting\Services\AccountMappingService;
 use App\Modules\Accounting\Services\JournalEntryService;
+use App\Modules\Accounting\Services\Subledger\PartnerAccountResolver;
+use App\Modules\Core\Models\Partner;
 use App\Modules\Sales\Models\SalesInvoice;
 use App\Modules\Sales\Models\SalesReturn;
 use Illuminate\Support\Facades\DB;
@@ -22,7 +24,8 @@ class SalesAccountingService
 {
     public function __construct(
         protected JournalEntryService $journalEntryService,
-        protected AccountMappingService $accountMappingService
+        protected AccountMappingService $accountMappingService,
+        protected PartnerAccountResolver $partnerAccountResolver
     ) {}
 
     public function createInvoiceJournalEntry(SalesInvoice $invoice): ?JournalEntry
@@ -32,7 +35,7 @@ class SalesAccountingService
         $costCenterId = $invoice->cost_center_id ? (int) $invoice->cost_center_id : null;
         $currencyId = $this->resolveCurrencyId($invoice->currency_id ? (int) $invoice->currency_id : null);
 
-        $receivableAccountId = $this->resolveAccountId('sales_receivables', '11201');
+        $receivableAccountId = $this->partnerAccountResolver->receivableAccountId($invoice->partner);
         $revenueAccountId = $this->resolveAccountId('sales_revenue', '4101');
         $taxVatOutputAccountId = $this->resolveAccountId('tax_vat_output', '21201');
         $discountAllowedAccountId = $this->resolveAccountId('sales_discount_allowed', '4103');
@@ -49,7 +52,9 @@ class SalesAccountingService
                 account_id: $receivableAccountId,
                 debit: $totalAmount,
                 credit: 0.0,
-                description: "استحقاق مبيعات للعميل ({$customerName}) - فاتورة رقم: {$invoice->invoice_number}"
+                description: "استحقاق مبيعات للعميل ({$customerName}) - فاتورة رقم: {$invoice->invoice_number}",
+                party_type: Partner::class,
+                party_id: (string) $invoice->partner_id
             );
         }
 
@@ -175,7 +180,7 @@ class SalesAccountingService
 
         $invoice->loadMissing('partner');
         $currencyId = $this->resolveCurrencyId($invoice->currency_id ? (int) $invoice->currency_id : null);
-        $receivableAccountId = $this->resolveAccountId('sales_receivables', '11201');
+        $receivableAccountId = $this->partnerAccountResolver->receivableAccountId($invoice->partner);
         $customerName = $invoice->partner?->name ?? 'العميل';
 
         $details = [
@@ -191,7 +196,9 @@ class SalesAccountingService
                 account_id: $receivableAccountId,
                 debit: 0.0,
                 credit: $amount,
-                description: $notes ?: "سداد وتحصيل من العميل ({$customerName}) - فاتورة رقم: {$invoice->invoice_number}"
+                description: $notes ?: "سداد وتحصيل من العميل ({$customerName}) - فاتورة رقم: {$invoice->invoice_number}",
+                party_type: Partner::class,
+                party_id: (string) $invoice->partner_id
             ),
         ];
 
@@ -233,7 +240,7 @@ class SalesAccountingService
         $costCenterId = $return->cost_center_id ? (int) $return->cost_center_id : null;
         $currencyId = $this->resolveCurrencyId($return->currency_id ? (int) $return->currency_id : null);
 
-        $receivableAccountId = $this->resolveAccountId('sales_receivables', '11201');
+        $receivableAccountId = $this->partnerAccountResolver->receivableAccountId($return->partner);
         $returnSalesAccountId = $this->resolveAccountId('sales_returns', '4102');
         $taxVatOutputAccountId = $this->resolveAccountId('tax_vat_output', '21201');
         $discountAllowedAccountId = $this->resolveAccountId('sales_discount_allowed', '4103');
@@ -285,7 +292,9 @@ class SalesAccountingService
                 account_id: $receivableAccountId,
                 debit: 0.0,
                 credit: $totalAmount,
-                description: "تخفيض مستحقات العميل ({$customerName}) بموجب مردود مبيعات رقم: {$return->return_number}"
+                description: "تخفيض مستحقات العميل ({$customerName}) بموجب مردود مبيعات رقم: {$return->return_number}",
+                party_type: Partner::class,
+                party_id: (string) $return->partner_id
             );
         }
 
@@ -355,7 +364,7 @@ class SalesAccountingService
 
         $return->loadMissing('partner');
         $currencyId = $this->resolveCurrencyId($return->currency_id ? (int) $return->currency_id : null);
-        $receivableAccountId = $this->resolveAccountId('sales_receivables', '11201');
+        $receivableAccountId = $this->partnerAccountResolver->receivableAccountId($return->partner);
         $customerName = $return->partner?->name ?? 'العميل';
 
         $details = [
@@ -364,7 +373,9 @@ class SalesAccountingService
                 account_id: $receivableAccountId,
                 debit: $amount,
                 credit: 0.0,
-                description: $notes ?: "استرداد وصرف نقدي للعميل ({$customerName}) بموجب مردود رقم: {$return->return_number}"
+                description: $notes ?: "استرداد وصرف نقدي للعميل ({$customerName}) بموجب مردود رقم: {$return->return_number}",
+                party_type: Partner::class,
+                party_id: (string) $return->partner_id
             ),
             // الطرف الدائن: خروج السيولة من الخزينة أو البنك
             new JournalEntryDetailDto(

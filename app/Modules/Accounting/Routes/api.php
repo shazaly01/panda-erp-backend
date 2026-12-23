@@ -39,6 +39,7 @@ Route::middleware('auth:sanctum')
     // --- البحث الموحد في الحسابات والأطراف المساعدة ---
     Route::get('parties/search', [AccountPartySearchController::class, 'search']);
     Route::get('parties/types', [AccountPartySearchController::class, 'types']);
+    Route::get('parties/open-documents', [AccountPartySearchController::class, 'openDocuments']);
 
     // ===========================================
     // 2. إدارة النقدية (Treasury)
@@ -65,6 +66,7 @@ Route::middleware('auth:sanctum')
     // ===========================================
     Route::prefix('reports')->group(function () {
        Route::get('account-statement', [ReportController::class, 'getAccountStatement']);
+       Route::get('subledger-balances', [ReportController::class, 'getSubledgerBalances']);
        Route::get('trial-balance', [ReportController::class, 'getTrialBalance']);
        Route::get('income-statement', [ReportController::class, 'getIncomeStatement']);
        Route::get('balance-sheet', [ReportController::class, 'getBalanceSheet']);

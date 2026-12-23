@@ -16,7 +16,9 @@ use App\Modules\Accounting\Models\JournalEntry;
 use App\Modules\Accounting\Models\JournalEntryDetail;
 use App\Modules\Accounting\Models\Voucher;
 use App\Modules\Accounting\Models\VoucherDetail;
+use App\Modules\Core\Models\Partner;
 use App\Modules\Core\Services\SequenceService;
+use App\Modules\Sales\Models\SalesInvoice;
 use App\Modules\HR\Models\Employee;
 use App\Modules\HR\Models\Loan;
 use App\Modules\HR\Models\PayrollBatch;
@@ -474,11 +476,23 @@ class VoucherService
             );
         }
 
+        // تخصيصات سند القبض على فواتير المبيعات: تُجمع لكل فاتورة ثم يُعاد احتساب حالتها من المصدر الموحد
+        $salesAllocations = [];
+
         foreach ($voucher->details as $detail) {
             if ($detail->reference_type && $detail->reference_id) {
                 $reference = $detail->reference;
 
-                if ($reference instanceof PurchaseBill) {
+                if (! $isPayment && $reference instanceof SalesInvoice) {
+                    if ((string) $detail->party_type !== Partner::class || (int) $detail->party_id !== (int) $reference->partner_id) {
+                        throw new Exception("لا يمكن تخصيص السداد على الفاتورة ({$reference->invoice_number}) لأنها لا تخص العميل المحدد في سطر السند.");
+                    }
+
+                    $salesAllocations[$reference->id] = [
+                        'invoice' => $reference,
+                        'amount'  => round(($salesAllocations[$reference->id]['amount'] ?? 0.0) + (float) $detail->amount, 2),
+                    ];
+                } elseif ($reference instanceof PurchaseBill) {
                     $settledAmount = (float) $detail->amount;
                     $newPaidAmount = round((float) $reference->paid_amount + $settledAmount, 4);
                     $newRemainingAmount = max(0.0, round((float) $reference->total_amount - $newPaidAmount, 4));
@@ -517,6 +531,22 @@ class VoucherService
                 );
             }
         }
+
+        foreach ($salesAllocations as ['invoice' => $invoice, 'amount' => $amount]) {
+            /** @var SalesInvoice $lockedInvoice */
+            $lockedInvoice = SalesInvoice::whereKey($invoice->id)->lockForUpdate()->firstOrFail();
+            $openAmount = round((float) $lockedInvoice->total_amount - $lockedInvoice->settledAmount($voucher->id), 2);
+
+            if ($amount > $openAmount + 0.009) {
+                throw new Exception(
+                    "مبلغ التخصيص على الفاتورة ({$lockedInvoice->invoice_number}) يتجاوز المتبقي عليها. المتبقي: "
+                    . number_format(max(0.0, $openAmount), 2) . '، والمخصص: ' . number_format($amount, 2)
+                    . '. سجّل الزيادة كسطر على الحساب بدون فاتورة.'
+                );
+            }
+
+            $lockedInvoice->refreshSettlement($voucher->id, $amount);
+        }
     }
 
     /**
@@ -533,7 +563,10 @@ class VoucherService
 
             $reference = $detail->reference;
 
-            if ($reference instanceof PurchaseBill) {
+            if ($reference instanceof SalesInvoice) {
+                // إعادة الاحتساب من المصدر الموحد مع استبعاد هذا السند (ما زال مرحّلاً لحظة العكس)
+                SalesInvoice::whereKey($reference->id)->lockForUpdate()->firstOrFail()->refreshSettlement($voucher->id);
+            } elseif ($reference instanceof PurchaseBill) {
                 $reversedAmount = (float) $detail->amount;
                 $newPaidAmount = max(0.0, round((float) $reference->paid_amount - $reversedAmount, 4));
                 $newRemainingAmount = max(0.0, round((float) $reference->total_amount - $newPaidAmount, 4));
@@ -605,7 +638,7 @@ class VoucherService
      */
     protected function isEmployeeParty(?string $partyType): bool
     {
-        return $partyType !== null && in_array($partyType, [Employee::class, 'employee'], true);
+        return $partyType === Employee::class;
     }
 
     /**

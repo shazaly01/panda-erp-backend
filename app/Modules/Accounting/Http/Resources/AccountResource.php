@@ -25,6 +25,8 @@ class AccountResource extends JsonResource
             'currency_id' => $this->currency_id,
             'is_transactional' => $this->is_transactional,
             'requires_cost_center' => $this->requires_cost_center,
+            'subledger_type' => $this->subledger_type?->value,
+            'subledger_type_label' => $this->subledger_type?->label(),
             'notes' => $this->notes,
             'parent_id' => $this->parent_id,
 

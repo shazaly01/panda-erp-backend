@@ -7,6 +7,8 @@ namespace Tests\Feature\HR;
 use App\Modules\Accounting\DTO\JournalEntryDetailDto;
 use App\Modules\Accounting\DTO\JournalEntryDto;
 use App\Modules\Accounting\Enums\AccountNature;
+use App\Modules\Accounting\Enums\SubledgerType;
+use App\Modules\Accounting\Services\Subledger\SubledgerService;
 use App\Modules\Accounting\Enums\AccountType;
 use App\Modules\Accounting\Enums\EntryStatus;
 use App\Modules\Accounting\Enums\FiscalYearStatus;
@@ -703,6 +705,9 @@ class PayrollRegressionAndCycleTest extends ApiTestCase
         $febPeriod = $this->createPayPeriod("فبراير سلفة {$year}", "{$year}-02-01", "{$year}-02-28");
 
         $loansAssetAccount = $this->createLeafAccount('11403', 'سلف وعهد الموظفين', AccountType::ASSET, AccountNature::Debit);
+        // تفعيل الدفتر المساعد على حساب السلف: كل سطر عليه يجب أن يحمل الموظف (صرفاً واستقطاعاً)
+        $loansAssetAccount->update(['subledger_type' => SubledgerType::EmployeeAdvance]);
+        $subledger = app(SubledgerService::class);
         AccountMapping::updateOrCreate(
             ['key' => 'hr_employee_loans', 'branch_id' => null],
             ['name' => 'سلف وعهد الموظفين', 'account_id' => $loansAssetAccount->id]
@@ -769,6 +774,7 @@ class PayrollRegressionAndCycleTest extends ApiTestCase
         $voucher = Voucher::findOrFail($loan->voucher_id);
         $this->assertEquals(VoucherStatus::Posted, $voucher->status);
         $this->assertEquals(10000.00, round((float) $voucher->amount, 2));
+        $this->assertEquals(10000.0, $subledger->balance(SubledgerType::EmployeeAdvance, $employee->id));
 
         // 4. اعتماد مسير يناير => يُخصم قسط 5,000 (الصافي 25,000) وتظل السلفة paid_to_employee
         $this->payrollPostingService->postPayrollBatch(
@@ -780,6 +786,7 @@ class PayrollRegressionAndCycleTest extends ApiTestCase
         $loan->refresh();
         $this->assertEquals('paid_to_employee', $loan->status);
         $this->assertEquals(1, $loan->installments()->where('status', 'deducted')->count());
+        $this->assertEquals(5000.0, $subledger->balance(SubledgerType::EmployeeAdvance, $employee->id), 'قسط يناير يجب أن يُخفض رصيد سلفة الموظف نفسه.');
 
         // 5. منع إلغاء ترحيل سند صرف السلفة بعد خصم القسط الأول في الرواتب
         $blocked = false;
@@ -800,11 +807,13 @@ class PayrollRegressionAndCycleTest extends ApiTestCase
         $loan->refresh();
         $this->assertEquals('completed', $loan->status);
         $this->assertEquals(2, $loan->installments()->where('status', 'deducted')->count());
+        $this->assertEquals(0.0, $subledger->balance(SubledgerType::EmployeeAdvance, $employee->id));
 
         // 7. التراجع عن مسير فبراير => تعود السلفة تلقائياً من completed إلى paid_to_employee
         $this->payrollPostingService->rollbackPayrollBatch($febBatch->fresh(['payPeriod', 'journalEntry.details', 'payslips']), 'اختبار إعادة فتح السلفة');
         $loan->refresh();
         $this->assertEquals('paid_to_employee', $loan->status);
         $this->assertEquals(1, $loan->installments()->where('status', 'pending')->count());
+        $this->assertEquals(5000.0, $subledger->balance(SubledgerType::EmployeeAdvance, $employee->id));
     }
 }

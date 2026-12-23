@@ -11,18 +11,54 @@ use App\Modules\Accounting\Services\Reporting\AccountStatementService;
 use App\Modules\Accounting\Models\Box;
 use App\Modules\Accounting\Models\BankAccount;
 use Illuminate\Validation\ValidationException;
+use Illuminate\Validation\Rule;
+use App\Modules\Accounting\Enums\SubledgerType;
+use App\Modules\Accounting\Services\Subledger\SubledgerService;
 use App\Modules\Accounting\Services\Reporting\TrialBalanceService;
 use App\Modules\Accounting\Services\Reporting\IncomeStatementService;
 use App\Modules\Accounting\Services\Reporting\BalanceSheetService;
 
 class ReportController extends Controller
 {
+    /**
+     * أنواع كشف الحساب المساعد: نوع الطرف وأدوار الحسابات الرئيسية التي يُقرأ منها
+     * (partner = كشف موحّد للشريك كعميل ومورد معاً بالرصيد الصافي)
+     */
+    private const PARTY_STATEMENT_ROLES = [
+        'customer' => ['party' => 'partner', 'roles' => ['receivable']],
+        'supplier' => ['party' => 'partner', 'roles' => ['payable']],
+        'partner'  => ['party' => 'partner', 'roles' => ['receivable', 'payable']],
+        'employee' => ['party' => 'employee', 'roles' => ['employee_advance']],
+    ];
+
     public function __construct(
         protected AccountStatementService $statementService,
         protected TrialBalanceService $trialBalanceService,
         protected IncomeStatementService $incomeStatementService,
         protected BalanceSheetService $balanceSheetService,
+        protected SubledgerService $subledgerService,
     ) {}
+
+    /**
+     * ميزان الدفتر المساعد: أرصدة كل الأطراف لدور محدد + الرصيد غير الموزّع (المجموع = رصيد الحسابات الرئيسية)
+     */
+    public function getSubledgerBalances(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'role'      => ['required', Rule::enum(SubledgerType::class)],
+            'as_of'     => ['nullable', 'date'],
+            'hide_zero' => ['nullable', 'boolean'],
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'data'    => $this->subledgerService->trialBalance(
+                SubledgerType::from($validated['role']),
+                $validated['as_of'] ?? null,
+                $request->has('hide_zero') ? $request->boolean('hide_zero') : true
+            ),
+        ]);
+    }
 
     /**
      * واجهة برمجة استخراج كشف الحساب
@@ -33,11 +69,28 @@ class ReportController extends Controller
         $validated = $request->validate([
             'from_date'      => ['required', 'date'],
             'to_date'        => ['required', 'date', 'after_or_equal:from_date'],
-            'target_type'    => ['required', 'string', 'in:account,box,bank,customer,supplier'],
+            'target_type'    => ['required', 'string', 'in:account,box,bank,customer,supplier,partner,employee'],
             'target_id'      => ['required', 'integer'],
             'cost_center_id' => ['nullable', 'integer', 'exists:cost_centers,id'],
             'include_drafts' => ['nullable', 'boolean'], // [جديد] استقبال حقل تضمين المسودات
         ]);
+
+        // كشف الحساب المساعد للأطراف: يُبنى من الطرف عبر الحسابات الرئيسية لدوره (لا يحتاج حساباً في الشجرة لكل طرف)
+        $partyRoles = self::PARTY_STATEMENT_ROLES[$validated['target_type']] ?? null;
+        if ($partyRoles !== null) {
+            return response()->json([
+                'success' => true,
+                'data'    => $this->statementService->getPartyStatement(
+                    partyType: $partyRoles['party'],
+                    partyId: (int) $validated['target_id'],
+                    roles: array_map(fn (string $role): SubledgerType => SubledgerType::from($role), $partyRoles['roles']),
+                    fromDate: $validated['from_date'],
+                    toDate: $validated['to_date'],
+                    costCenterId: $validated['cost_center_id'] ?? null,
+                    includeDrafts: $request->boolean('include_drafts')
+                ),
+            ]);
+        }
 
         // 2. طبقة الترجمة (Translation Layer)
         $resolvedTarget = $this->resolveTarget(
@@ -93,14 +146,6 @@ class ReportController extends Controller
                 $partyType = BankAccount::class;
                 $partyId = $bank->id;
                 break;
-
-            case 'customer':
-                // مثال: إذا كان لديك موديل Customer
-                // $customer = Customer::findOrFail($id);
-                // $accountId = 1200; // يجب جلب حساب العملاء التجميعي من الإعدادات
-                // $partyType = Customer::class;
-                // $partyId = $customer->id;
-                // break;
 
             default:
                 throw ValidationException::withMessages([

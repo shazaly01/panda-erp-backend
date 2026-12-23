@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Modules\Accounting\Models;
 
+use App\Modules\Accounting\Services\Subledger\SubledgerGuard;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
@@ -28,6 +29,16 @@ class JournalEntryDetail extends Model
         'debit' => 'decimal:4',
         'credit' => 'decimal:4',
     ];
+
+    /**
+     * فرض قواعد الدفتر المساعد على كل سطر يُحفظ من أي مسار في النظام
+     */
+    protected static function booted(): void
+    {
+        static::saving(function (self $line): void {
+            SubledgerGuard::enforce($line);
+        });
+    }
 
     /**
      * العودة لرأس القيد

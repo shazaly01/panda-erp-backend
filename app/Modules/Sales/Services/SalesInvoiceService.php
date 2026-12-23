@@ -456,15 +456,11 @@ class SalesInvoiceService
                 $this->syncInvoicePayments($invoice, $data['payments'] ?? [], $userId, $currencyId);
             }
 
-            $existingPaymentsTotal = round((float) $invoice->payments()->sum('amount'), 2);
+            // المسدد = دفعات الفاتورة + تخصيصات سندات القبض المرحّلة، حتى لا يضيع سداد السندات عند تعديل الفاتورة
+            $existingPaymentsTotal = $invoice->settledAmount();
             $remainingAmount = max(0.0, round($totalAmount - $existingPaymentsTotal, 2));
 
-            $paymentStatus = 'unpaid';
-            if ($existingPaymentsTotal >= $totalAmount && $totalAmount > 0) {
-                $paymentStatus = 'paid';
-            } elseif ($existingPaymentsTotal > 0) {
-                $paymentStatus = 'partially_paid';
-            }
+            $paymentStatus = SalesInvoice::resolvePaymentStatus((float) $totalAmount, $existingPaymentsTotal);
 
             $invoice->update([
                 'invoice_date' => ! empty($data['invoice_date']) ? Carbon::parse($data['invoice_date']) : $invoice->invoice_date,

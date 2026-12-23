@@ -8,6 +8,7 @@ use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 use App\Modules\Accounting\Models\Account;
 use App\Modules\Accounting\Enums\AccountNature;
+use App\Modules\Accounting\Enums\SubledgerType;
 
 class StoreAccountRequest extends FormRequest
 {
@@ -42,6 +43,7 @@ class StoreAccountRequest extends FormRequest
 
             'is_transactional' => ['boolean'],
             'requires_cost_center' => ['boolean'],
+            'subledger_type' => ['nullable', Rule::enum(SubledgerType::class)],
             'description' => ['nullable', 'string', 'max:255'],
         ];
     }

@@ -10,6 +10,8 @@ use App\Modules\Accounting\Enums\EntrySource;
 use App\Modules\Accounting\Models\JournalEntry;
 use App\Modules\Accounting\Services\AccountMappingService;
 use App\Modules\Accounting\Services\JournalEntryService;
+use App\Modules\Accounting\Services\Subledger\PartnerAccountResolver;
+use App\Modules\Core\Models\Partner;
 use App\Modules\Purchasing\Models\PurchaseBill;
 use App\Modules\Purchasing\Models\PurchaseReturn;
 use DateTimeInterface;
@@ -19,7 +21,8 @@ class PurchasingAccountingService
 {
     public function __construct(
         protected JournalEntryService $journalEntryService,
-        protected AccountMappingService $accountMappingService
+        protected AccountMappingService $accountMappingService,
+        protected PartnerAccountResolver $partnerAccountResolver
     ) {}
 
     public function createBillJournalEntry(PurchaseBill $bill): ?JournalEntry
@@ -73,36 +76,16 @@ class PurchasingAccountingService
                 ? $bill->bill_date->format('Y-m-d')
                 : ($bill->bill_date ? (string) $bill->bill_date : now()->toDateString());
 
-            $totalDebit = round((float) array_sum(array_map(fn (JournalEntryDetailDto $d): float => $d->debit, $details)), 4);
-            $totalCredit = round((float) array_sum(array_map(fn (JournalEntryDetailDto $d): float => $d->credit, $details)), 4);
-
-            $updateData = [
-                'date' => $date,
-                'description' => "قيد إثبات فاتورة شراء رقم: {$bill->bill_number}",
-                'currency_id' => (int) $bill->currency_id,
-            ];
-
-            if ($entry->isFillable('total_debit') || array_key_exists('total_debit', $entry->getAttributes())) {
-                $updateData['total_debit'] = $totalDebit;
-            }
-            if ($entry->isFillable('total_credit') || array_key_exists('total_credit', $entry->getAttributes())) {
-                $updateData['total_credit'] = $totalCredit;
-            }
-
-            $entry->update($updateData);
-
-            $entry->details()->delete();
-
-            foreach ($details as $detail) {
-                $entry->details()->create([
-                    'account_id' => $detail->account_id,
-                    'debit' => $detail->debit,
-                    'credit' => $detail->credit,
-                    'description' => $detail->description,
-                ]);
-            }
-
-            return $entry->load('details');
+            // التحديث عبر المحرك المركزي حتى تُحفظ بيانات الطرف ويُطبّق التحقق من التوازن والدفتر المساعد
+            return $this->journalEntryService->updatePostedSystemEntry($entry, new JournalEntryDto(
+                date: $date,
+                details: $details,
+                description: "قيد إثبات فاتورة شراء رقم: {$bill->bill_number}",
+                currency_id: (int) $bill->currency_id,
+                source: EntrySource::Purchases->value,
+                reference_type: PurchaseBill::class,
+                reference_id: (int) $bill->id
+            ));
         });
     }
 
@@ -119,14 +102,16 @@ class PurchasingAccountingService
         }
 
         $bill->loadMissing('supplier');
-        $supplierPayableAccountId = $this->accountMappingService->getAccountId('purchases_payable');
+        $supplierPayableAccountId = $this->partnerAccountResolver->payableAccountId($bill->supplier);
 
         $details = [
             new JournalEntryDetailDto(
                 account_id: (int) $supplierPayableAccountId,
                 debit: $amount,
                 credit: 0.0,
-                description: $notes ?: "سداد دفعة للمورد ({$bill->supplier?->name}) - فاتورة رقم: {$bill->bill_number}"
+                description: $notes ?: "سداد دفعة للمورد ({$bill->supplier?->name}) - فاتورة رقم: {$bill->bill_number}",
+                party_type: Partner::class,
+                party_id: (string) $bill->supplier_id
             ),
             new JournalEntryDetailDto(
                 account_id: $paymentAccountId,
@@ -218,36 +203,16 @@ class PurchasingAccountingService
                 ? $return->return_date->format('Y-m-d')
                 : ($return->return_date ? (string) $return->return_date : now()->toDateString());
 
-            $totalDebit = round((float) array_sum(array_map(fn (JournalEntryDetailDto $d): float => $d->debit, $details)), 4);
-            $totalCredit = round((float) array_sum(array_map(fn (JournalEntryDetailDto $d): float => $d->credit, $details)), 4);
-
-            $updateData = [
-                'date' => $date,
-                'description' => "قيد إثبات مردود مشتريات رقم: {$return->return_number}",
-                'currency_id' => (int) $return->currency_id,
-            ];
-
-            if ($entry->isFillable('total_debit') || array_key_exists('total_debit', $entry->getAttributes())) {
-                $updateData['total_debit'] = $totalDebit;
-            }
-            if ($entry->isFillable('total_credit') || array_key_exists('total_credit', $entry->getAttributes())) {
-                $updateData['total_credit'] = $totalCredit;
-            }
-
-            $entry->update($updateData);
-
-            $entry->details()->delete();
-
-            foreach ($details as $detail) {
-                $entry->details()->create([
-                    'account_id' => $detail->account_id,
-                    'debit' => $detail->debit,
-                    'credit' => $detail->credit,
-                    'description' => $detail->description,
-                ]);
-            }
-
-            return $entry->load('details');
+            // التحديث عبر المحرك المركزي حتى تُحفظ بيانات الطرف ويُطبّق التحقق من التوازن والدفتر المساعد
+            return $this->journalEntryService->updatePostedSystemEntry($entry, new JournalEntryDto(
+                date: $date,
+                details: $details,
+                description: "قيد إثبات مردود مشتريات رقم: {$return->return_number}",
+                currency_id: (int) $return->currency_id,
+                source: EntrySource::Purchases->value,
+                reference_type: PurchaseReturn::class,
+                reference_id: (int) $return->id
+            ));
         });
     }
 
@@ -269,7 +234,7 @@ class PurchasingAccountingService
     {
         $bill->loadMissing(['items', 'supplier']);
 
-        $supplierPayableAccountId = $this->accountMappingService->getAccountId('purchases_payable');
+        $supplierPayableAccountId = $this->partnerAccountResolver->payableAccountId($bill->supplier);
         $taxVatInputAccountId = $this->accountMappingService->getAccountId('tax_vat_input');
         $discountReceivedAccountId = $this->accountMappingService->getAccountId('purchases_discount_received');
         $inventoryAssetAccountId = $this->accountMappingService->getAccountId('inventory_asset');
@@ -348,7 +313,9 @@ class PurchasingAccountingService
                 account_id: $supplierPayableAccountId,
                 debit: 0.0,
                 credit: $totalAmount,
-                description: "استحقاق المورد ({$bill->supplier?->name}) - فاتورة رقم: {$bill->bill_number}"
+                description: "استحقاق المورد ({$bill->supplier?->name}) - فاتورة رقم: {$bill->bill_number}",
+                party_type: Partner::class,
+                party_id: (string) $bill->supplier_id
             );
         }
 
@@ -359,7 +326,7 @@ class PurchasingAccountingService
     {
         $return->loadMissing(['items.billItem', 'supplier', 'bill']);
 
-        $supplierPayableAccountId = $this->accountMappingService->getAccountId('purchases_payable');
+        $supplierPayableAccountId = $this->partnerAccountResolver->payableAccountId($return->supplier);
         $taxVatInputAccountId = $this->accountMappingService->getAccountId('tax_vat_input');
         $inventoryAssetAccountId = $this->accountMappingService->getAccountId('inventory_asset');
         $grniAccountId = $this->accountMappingService->getAccountId('inventory_grni');
@@ -373,7 +340,9 @@ class PurchasingAccountingService
                 account_id: $supplierPayableAccountId,
                 debit: $totalAmount,
                 credit: 0.0,
-                description: "تخفيض التزام المورد ({$return->supplier?->name}) بموجب مردود مشتريات رقم: {$return->return_number}"
+                description: "تخفيض التزام المورد ({$return->supplier?->name}) بموجب مردود مشتريات رقم: {$return->return_number}",
+                party_type: Partner::class,
+                party_id: (string) $return->supplier_id
             );
         }
 

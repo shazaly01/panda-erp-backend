@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Accounting\Models;
 
 use App\Modules\Accounting\Database\Factories\VoucherDetailFactory;
+use App\Modules\Accounting\Services\Subledger\SubledgerGuard;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -30,6 +31,16 @@ class VoucherDetail extends Model
         'amount' => 'float',
         'reference_id' => 'integer',
     ];
+
+    /**
+     * تطبيق قواعد الدفتر المساعد عند حفظ سطر السند (حتى في المسودة) قبل الوصول لمرحلة الترحيل
+     */
+    protected static function booted(): void
+    {
+        static::saving(function (self $line): void {
+            SubledgerGuard::enforce($line);
+        });
+    }
 
     // --- العلاقات ---
 

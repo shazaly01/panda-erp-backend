@@ -44,6 +44,7 @@ class AccountService
                 'is_transactional'     => $data['is_transactional'] ?? true, // هل يقبل قيود؟
                 // 🌟 تصحيح التناسق: إضافة حقل مركز التكلفة عند الإنشاء
                 'requires_cost_center' => $data['requires_cost_center'] ?? false,
+                'subledger_type'       => $data['subledger_type'] ?? null,
                 'is_active'            => $data['is_active'] ?? true,
                 'description'          => $data['description'] ?? null,
             ]);
@@ -60,8 +61,19 @@ class AccountService
             ]);
         }
 
+        $currentSubledger = $account->subledger_type?->value;
+        $newSubledger = array_key_exists('subledger_type', $data) ? ($data['subledger_type'] ?: null) : $currentSubledger;
+
+        // يُسمح بتفعيل الدفتر المساعد على حساب قائم، ويُمنع إلغاؤه أو تغيير دوره بعد وجود حركات مرتبطة بأطراف
+        if ($currentSubledger !== null && $newSubledger !== $currentSubledger && $hasTransactions) {
+            throw ValidationException::withMessages([
+                'subledger_type' => ['لا يمكن إلغاء أو تغيير دور الدفتر المساعد لحساب عليه حركات مالية مسجلة.']
+            ]);
+        }
+
         $account->update([
             'name'                 => $data['name'],
+            'subledger_type'       => $newSubledger,
             'description'          => $data['description'] ?? $account->description,
             'is_active'            => $data['is_active'] ?? $account->is_active,
             'nature'               => $data['nature'] ?? $account->nature,

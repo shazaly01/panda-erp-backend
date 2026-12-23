@@ -92,7 +92,7 @@ class JournalEntryService
     }
 
     /**
-     * تحديث قيد نظامي مُرحّل (مثل مسير الرواتب) مع الاحتفاظ بنفس رقم القيد:
+     * تحديث قيد نظامي مُرحّل (مسير الرواتب، فواتير ومردودات المشتريات...) مع الاحتفاظ بنفس رقم القيد:
      * يتم تحديث بيانات الرأس وحذف التفاصيل القديمة وإعادة إدراج التفاصيل الجديدة المتوازنة
      */
     public function updatePostedSystemEntry(JournalEntry $entry, JournalEntryDto $dto): JournalEntry
@@ -103,9 +103,9 @@ class JournalEntryService
             ]);
         }
 
-        if ($entry->source !== EntrySource::Payroll) {
+        if ($entry->source === EntrySource::Manual) {
             throw ValidationException::withMessages([
-                'source' => ['هذا الإجراء مخصص لتحديث قيود مسيرات الرواتب فقط.'],
+                'source' => ['هذا الإجراء مخصص لتحديث القيود الآلية فقط، والقيود اليدوية تُعدّل من شاشة القيود اليومية.'],
             ]);
         }
 

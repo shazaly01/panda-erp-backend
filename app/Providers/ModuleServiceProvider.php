@@ -6,7 +6,6 @@ namespace App\Providers;
 
 use App\Models\User;
 use App\Modules\HR\Console\Commands\RecordAutoAttendanceCommand;
-use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Route;
@@ -24,9 +23,6 @@ class ModuleServiceProvider extends ServiceProvider
 
         // 0. عزل توكنات حسابات المرضى عن مسارات الـ ERP والطاقم الطبي بدون أي استعلامات إضافية
         $this->configureSanctumTokenIsolation();
-
-        // 1. تسجيل ربط العلاقات المتعددة (Morph Map) للجهات
-        $this->registerMorphMaps();
 
         // 2. تسجيل سياسات النظام الأساسي (Core)
         $this->registerCorePolicies();
@@ -89,17 +85,6 @@ class ModuleServiceProvider extends ServiceProvider
 
             return true;
         });
-    }
-
-    /**
-     * تسجيل مسميات الأطراف للقيود والسندات (Polymorphic Mapping)
-     */
-    protected function registerMorphMaps(): void
-    {
-        Relation::morphMap([
-            'partner'  => \App\Modules\Core\Models\Partner::class,
-            'employee' => \App\Modules\HR\Models\Employee::class,
-        ]);
     }
 
     /**

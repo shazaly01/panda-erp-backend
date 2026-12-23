@@ -8,6 +8,7 @@ use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 use App\Modules\Accounting\Models\Account;
 use App\Modules\Accounting\Enums\AccountNature;
+use App\Modules\Accounting\Enums\SubledgerType;
 
 class UpdateAccountRequest extends FormRequest
 {
@@ -36,6 +37,7 @@ class UpdateAccountRequest extends FormRequest
             'currency_id' => ['nullable', 'integer'],
             'is_transactional' => ['boolean'],
             'requires_cost_center' => ['boolean'],
+            'subledger_type' => ['nullable', Rule::enum(SubledgerType::class)],
             'is_active' => ['boolean'],
             'description' => ['nullable', 'string', 'max:255'],
         ];

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Accounting\Services;
 
 use App\Modules\Accounting\Contracts\PartySearchProviderInterface;
+use App\Modules\Accounting\DTO\PartySearchResult;
 use App\Modules\Accounting\Services\SearchProviders\AccountSearchProvider;
 use App\Modules\Accounting\Services\SearchProviders\WarehouseSearchProvider;
 use App\Modules\Accounting\Services\SearchProviders\EmployeeSearchProvider;
@@ -12,6 +13,11 @@ use App\Modules\Accounting\Services\SearchProviders\PartnerSearchProvider;
 
 class AccountPartySearchService
 {
+    /**
+     * الحد الأقصى لإجمالي النتائج المعروضة بعد الدمج والترتيب
+     */
+    private const MAX_TOTAL_RESULTS = 30;
+
     /**
      * @var array<string, PartySearchProviderInterface>
      */
@@ -38,21 +44,29 @@ class AccountPartySearchService
     }
 
     /**
-     * استعلام البحث الموحد عبر كافة المزودات المحددة
+     * استعلام البحث الموحد عبر كافة المزودات المحددة، مرتباً حسب درجة التطابق وسياق الشاشة
      *
      * @param string $query نص البحث
      * @param array<int, string> $allowedTypes الأنواع المسموح بالبحث فيها (فارغ = الكل)
      * @param int $limitPerType الحد الأقصى للنتائج لكل مزود
+     * @param string $context سياق الشاشة (receipt / payment / journal / statement / any)
      * @return array<int, array<string, mixed>>
      */
-    public function search(string $query, array $allowedTypes = [], int $limitPerType = 10): array
-    {
+    public function search(
+        string $query,
+        array $allowedTypes = [],
+        int $limitPerType = 10,
+        string $context = PartySearchProviderInterface::CONTEXT_ANY
+    ): array {
         $trimmedQuery = trim($query);
 
-        if (empty($trimmedQuery)) {
+        if ($trimmedQuery === '') {
             return [];
         }
 
+        $limitPerType = max(1, min($limitPerType, 25));
+
+        /** @var array<int, PartySearchResult> $results */
         $results = [];
 
         foreach ($this->providers as $key => $provider) {
@@ -60,11 +74,22 @@ class AccountPartySearchService
                 continue;
             }
 
-            $providerResults = $provider->search($trimmedQuery, $limitPerType);
-            $results = array_merge($results, $providerResults);
+            array_push($results, ...$provider->search($trimmedQuery, $limitPerType, $context));
         }
 
-        return $results;
+        // ترتيب مستقر: الأعلى تطابقاً أولاً، ثم النتائج المتاحة قبل المعطلة، مع الحفاظ على ترتيب المزود عند التساوي
+        $indexed = array_map(null, array_keys($results), $results);
+        usort($indexed, function (array $a, array $b): int {
+            [$indexA, $resultA] = $a;
+            [$indexB, $resultB] = $b;
+
+            return [$resultA->disabled, -$resultA->score, $indexA] <=> [$resultB->disabled, -$resultB->score, $indexB];
+        });
+
+        return array_map(
+            fn (array $pair): array => $pair[1]->toArray(),
+            array_slice($indexed, 0, self::MAX_TOTAL_RESULTS)
+        );
     }
 
     /**

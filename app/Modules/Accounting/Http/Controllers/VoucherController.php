@@ -38,6 +38,8 @@ class VoucherController extends Controller
                 'bankAccount',
                 'details.account',
                 'details.costCenter',
+                'details.party',
+                'details.reference',
             ])
             ->orderByDesc('date')
             ->orderByDesc('id');
@@ -105,6 +107,8 @@ class VoucherController extends Controller
         $voucher->load([
             'details.account',
             'details.costCenter',
+            'details.party',
+            'details.reference',
             'branch',
             'currency',
             'box',

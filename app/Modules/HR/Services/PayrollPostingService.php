@@ -8,6 +8,7 @@ use App\Modules\Accounting\DTO\JournalEntryDetailDto;
 use App\Modules\Accounting\DTO\JournalEntryDto;
 use App\Modules\Accounting\Enums\EntrySource;
 use App\Modules\Accounting\Enums\EntryStatus;
+use App\Modules\Accounting\Enums\SubledgerType;
 use App\Modules\Accounting\Enums\VoucherStatus;
 use App\Modules\Accounting\Models\Account;
 use App\Modules\Accounting\Models\BankAccount;
@@ -166,6 +167,10 @@ class PayrollPostingService
             $groupedDebits = [];
             $groupedCredits = [];
             $employeePayables = [];
+            $employeeLedgerAccounts = Account::where('subledger_type', SubledgerType::EmployeeAdvance->value)
+                ->pluck('id')
+                ->flip()
+                ->all();
             $computedPayslips = [];
             $totalBatchNet = 0.0;
             $totalBatchArrears = 0.0;
@@ -267,38 +272,18 @@ class PayrollPostingService
 
                     $accountId = $this->resolveRuleAccountId($rule, isCredit: false);
 
+                    // الحسابات ذات الدفتر المساعد للموظفين (مثل سلف وعهد الموظفين) تُسجَّل لكل موظف على حدة
+                    // حتى ينخفض رصيد سلفة الموظف نفسه بقيمة القسط المستقطع، وبقية الحسابات تُجمَّع كالمعتاد
                     if ($line['category'] === SalaryRuleCategory::Allowance->value) {
-                        $key = "{$accountId}_{$costCenterId}";
-                        if (!isset($groupedDebits[$key])) {
-                            $groupedDebits[$key] = [
-                                'account_id'     => $accountId,
-                                'cost_center_id' => $costCenterId,
-                                'amount'         => 0.0,
-                            ];
-                        }
-                        $groupedDebits[$key]['amount'] = round($groupedDebits[$key]['amount'] + $amount, 2);
+                        $this->accumulatePayrollLine($groupedDebits, $accountId, $costCenterId, $amount, $employee, $employeeLedgerAccounts);
                     } elseif ($line['category'] === SalaryRuleCategory::Deduction->value) {
-                        if (!isset($groupedCredits[$accountId])) {
-                            $groupedCredits[$accountId] = 0.0;
-                        }
-                        $groupedCredits[$accountId] = round($groupedCredits[$accountId] + $amount, 2);
+                        $this->accumulatePayrollLine($groupedCredits, $accountId, null, $amount, $employee, $employeeLedgerAccounts);
                     } elseif ($line['category'] === SalaryRuleCategory::CompanyContribution->value) {
-                        $debitKey = "{$accountId}_{$costCenterId}";
-                        if (!isset($groupedDebits[$debitKey])) {
-                            $groupedDebits[$debitKey] = [
-                                'account_id'     => $accountId,
-                                'cost_center_id' => $costCenterId,
-                                'amount'         => 0.0,
-                            ];
-                        }
-                        $groupedDebits[$debitKey]['amount'] = round($groupedDebits[$debitKey]['amount'] + $amount, 2);
+                        $this->accumulatePayrollLine($groupedDebits, $accountId, $costCenterId, $amount, $employee, $employeeLedgerAccounts);
 
                         $creditAccountId = $this->resolveRuleAccountId($rule, isCredit: true);
 
-                        if (!isset($groupedCredits[$creditAccountId])) {
-                            $groupedCredits[$creditAccountId] = 0.0;
-                        }
-                        $groupedCredits[$creditAccountId] = round($groupedCredits[$creditAccountId] + $amount, 2);
+                        $this->accumulatePayrollLine($groupedCredits, $creditAccountId, null, $amount, $employee, $employeeLedgerAccounts);
                     }
                 }
 
@@ -379,16 +364,24 @@ class PayrollPostingService
                     debit: $debit['amount'],
                     credit: 0,
                     cost_center_id: $debit['cost_center_id'],
-                    description: "مصروفات مسير رواتب - {$description}"
+                    description: $debit['employee_name']
+                        ? "مسير رواتب - {$debit['employee_name']} - {$description}"
+                        : "مصروفات مسير رواتب - {$description}",
+                    party_type: $debit['party_id'] ? Employee::class : null,
+                    party_id: $debit['party_id']
                 );
             }
 
-            foreach ($groupedCredits as $accountId => $amount) {
+            foreach ($groupedCredits as $credit) {
                 $journalDetails[] = new JournalEntryDetailDto(
-                    account_id: $accountId,
+                    account_id: $credit['account_id'],
                     debit: 0,
-                    credit: $amount,
-                    description: "استقطاعات والتزامات مسير رواتب - {$description}"
+                    credit: $credit['amount'],
+                    description: $credit['employee_name']
+                        ? "استقطاع مسير رواتب - {$credit['employee_name']} - {$description}"
+                        : "استقطاعات والتزامات مسير رواتب - {$description}",
+                    party_type: $credit['party_id'] ? Employee::class : null,
+                    party_id: $credit['party_id']
                 );
             }
 
@@ -645,6 +638,39 @@ class PayrollPostingService
         ]);
 
         return $entry;
+    }
+
+    /**
+     * تجميع مبلغ بند راتب في سطر القيد المناسب:
+     * حساب الدفتر المساعد للموظفين يُفرد لكل موظف بطرفه، وبقية الحسابات تُجمَّع على (الحساب + مركز التكلفة)
+     *
+     * @param array<string, array{account_id: int, cost_center_id: ?int, amount: float, party_id: ?string, employee_name: ?string}> $bucket
+     * @param array<int, int> $employeeLedgerAccounts
+     */
+    protected function accumulatePayrollLine(
+        array &$bucket,
+        int $accountId,
+        int|string|null $costCenterId,
+        float $amount,
+        Employee $employee,
+        array $employeeLedgerAccounts
+    ): void {
+        $costCenterId = $costCenterId !== null ? (int) $costCenterId : null;
+        $isEmployeeLedger = isset($employeeLedgerAccounts[$accountId]);
+        $partyId = $isEmployeeLedger ? (string) $employee->id : null;
+        $key = "{$accountId}_{$costCenterId}_" . ($partyId ?? '');
+
+        if (!isset($bucket[$key])) {
+            $bucket[$key] = [
+                'account_id'     => $accountId,
+                'cost_center_id' => $costCenterId,
+                'amount'         => 0.0,
+                'party_id'       => $partyId,
+                'employee_name'  => $isEmployeeLedger ? $employee->full_name : null,
+            ];
+        }
+
+        $bucket[$key]['amount'] = round($bucket[$key]['amount'] + $amount, 2);
     }
 
     /**
