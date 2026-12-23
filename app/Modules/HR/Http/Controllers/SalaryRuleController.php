@@ -150,6 +150,13 @@ class SalaryRuleController extends Controller
      */
     public function destroy(SalaryRule $salaryRule): JsonResponse
     {
+        // منع أرشفة قاعدة تستقبل مصدراً آلياً حتى لا تتوقف مبالغ المصدر عن الدخول في المسير
+        if ($salaryRule->system_source !== null) {
+            return response()->json([
+                'message' => "لا يمكن أرشفة هذه القاعدة لأنها مربوطة بمصدر ({$salaryRule->system_source->label()}). اربط المصدر بقاعدة أخرى أو ألغِ الربط أولاً.",
+            ], 422);
+        }
+
         $salaryRule->delete();
 
         return response()->json([

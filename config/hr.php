@@ -17,4 +17,28 @@ return [
 
     'attendance_mode' => env('ATTENDANCE_MODE', 'strict'),
 
+    /*
+    |--------------------------------------------------------------------------
+    | Default Work Policy
+    |--------------------------------------------------------------------------
+    |
+    | سياسة العمل الافتراضية للمنشأة، تُطبق على العقود غير المربوطة بسياسة عمل محددة
+    | (مثل عقود التدريب). هي المرجع الوحيد لأيام وساعات العمل ومعاملات الإضافي عند غياب سياسة العقد،
+    | ويُعتمد عليها في احتساب أجر اليوم في الرواتب والجزاءات معاً.
+    |
+    */
+
+    'default_work_policy' => [
+        'working_days_per_month'      => 30,
+        'working_hours_per_day'       => 8,
+        'regular_rate'                => 1.5,
+        'weekend_rate'                => 2.0,
+        'holiday_rate'                => 2.0,
+        'is_daily_basis'              => false,
+        'wage_factor'                 => 1.0000,
+        'fixed_monthly_hours'         => null,
+        'tax_rate'                    => 0.00,
+        'tax_exempt_employment_types' => [], // قيم من EmploymentType (مثل: intern)
+    ],
+
 ];

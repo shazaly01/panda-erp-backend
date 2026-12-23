@@ -108,6 +108,15 @@ class CoreConfigurationSeeder extends Seeder
                 'current_year' => $now->year,
                 'current_month' => $now->month,
             ],
+            [
+                'model' => 'hr_disciplinary_action',
+                'branch_id' => null,
+                'format' => 'DA-{Y}-{00000}',
+                'reset_frequency' => 'yearly',
+                'next_value' => 1,
+                'current_year' => $now->year,
+                'current_month' => $now->month,
+            ],
 
             // ==========================================
             // 4. المبيعات (Sales Module)
@@ -347,6 +356,7 @@ class CoreConfigurationSeeder extends Seeder
             'acc_journal_entry' => ['table' => 'journal_entries', 'column' => 'entry_number', 'prefix' => "JE-{$currentYear}-"],
             'partners'          => ['table' => 'partners',        'column' => 'partner_code', 'prefix' => 'BP-'],
             'pur_bill'          => ['table' => 'purchase_bills',  'column' => 'bill_number',  'prefix' => 'BILL-'],
+            'hr_disciplinary_action' => ['table' => 'hr_employee_disciplinary_actions', 'column' => 'number', 'prefix' => "DA-{$currentYear}-"],
         ];
 
         if (! isset($tableMap[$model])) {

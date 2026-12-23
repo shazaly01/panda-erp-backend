@@ -10,18 +10,20 @@ use App\Modules\HR\Enums\EmployeeStatus;
 use App\Modules\HR\Enums\PaymentMethod;
 use App\Modules\HR\Enums\PayrollRunType;
 use App\Modules\HR\Enums\SalaryRuleCategory;
+use App\Modules\HR\Enums\SalaryRuleSystemSource;
 use App\Modules\HR\Enums\SalaryRuleType;
 use App\Modules\HR\Models\AttendanceLog;
 use App\Modules\HR\Models\ContractSalaryRule;
 use App\Modules\HR\Models\Employee;
+use App\Modules\HR\Models\EmployeeDisciplinaryAction;
 use App\Modules\HR\Models\LeaveRequest;
 use App\Modules\HR\Models\LoanInstallment;
-use App\Modules\HR\Models\OvertimePolicy;
 use App\Modules\HR\Models\PayPeriod;
 use App\Modules\HR\Models\PayrollInput;
 use App\Modules\HR\Models\Payslip;
 use App\Modules\HR\Models\PayslipSettlement;
 use App\Modules\HR\Models\SalaryRule;
+use App\Modules\HR\Support\PayrollContextVariables;
 use App\Modules\HR\Support\SafeFormulaEvaluator;
 use BackedEnum;
 use Carbon\Carbon;
@@ -32,35 +34,52 @@ use Throwable;
 
 class PayrollService
 {
+    /** @var array<string, SalaryRule>|null */
+    protected ?array $sourceRulesCache = null;
+
     public function __construct(
         protected TimeEvaluationService $timeEvaluation
     ) {}
 
     /**
      * تجميع المدخلات المتغيرة للموظف في فترة معينة (آلياً) مع تفاصيل الشفافية الكاملة
-     * تشمل: أقساط السلف المصروفة والمستحقة، الحوافز والبدلات والاستقطاعات اليدوية بأسبابها، الإجازات غير المدفوعة، والغياب والتأخير.
+     * تشمل: أقساط السلف المستحقة، الحوافز والبدلات والجزاءات والاستقطاعات بأسبابها، الإجازات غير المدفوعة، والغياب والتأخير.
+     * - كل قسط أو مدخل متغير يُوجَّه صراحةً لقاعدة راتب واحدة (القاعدة المختارة في الحركة أو القاعدة المربوطة بمصدرها).
+     * - تُلتقط الأقساط والمدخلات غير المعالجة من الفترات السابقة تلقائياً وتُعلَّم كمتأخرة (لا يضيع أي مبلغ).
+     * - أي مبلغ لا يمكن توجيهه لقاعدة نشطة يوقف الاحتساب برسالة واضحة بدلاً من تجاهله.
      */
     protected function gatherAutomatedInputs(
         Employee $employee,
         string $startDate,
         string $endDate,
-        SupportCollection $rules,
         ?Collection $preloadedAttendanceLogs = null,
         bool $isOvertimeOnly = false,
         ?int $editingBatchId = null
     ): array {
+        $routing = [
+            'amounts'  => [],
+            'rules'    => [],
+            'consumed' => [
+                'payroll_input_ids'    => [],
+                'loan_installment_ids' => [],
+            ],
+        ];
+
         if ($isOvertimeOnly) {
             return [
                 '_INPUT_ITEMS'         => [],
                 '_LOAN_ITEMS'          => [],
                 '_ABSENT_DATES'        => [],
                 '_UNPAID_LEAVE_RANGES' => [],
+                '_ROUTING'             => $routing,
             ];
         }
 
         $inputs = [];
+        $routingErrors = [];
+        $sourceRules = $this->systemSourceRules();
 
-        // 1. جلب أقساط السلف المستحقة في هذه الفترة (يشمل الأقساط المرتبطة بالمسير الجاري تعديله حتى لو اكتملت السلفة بسببه)
+        // 1. جلب أقساط السلف المستحقة حتى نهاية الفترة (بما فيها المتأخرة من فترات سابقة، والأقساط المرتبطة بالمسير الجاري تعديله)
         $installments = LoanInstallment::whereHas('loan', function ($q) use ($employee, $editingBatchId): void {
                 $q->where('employee_id', $employee->id);
                 if ($editingBatchId !== null) {
@@ -81,14 +100,13 @@ class PayrollService
                     });
                 }
             })
-            ->whereBetween('due_month', [$startDate, $endDate])
+            ->where('due_month', '<=', $endDate)
             ->orderBy('due_month')
             ->get();
 
-        $totalLoanDeduction = (float) $installments->sum('amount');
-        if ($totalLoanDeduction > 0) {
-            $inputs['LOAN_DEDUCTION'] = round($totalLoanDeduction, 2);
-        }
+        $loanRule = $installments->isNotEmpty()
+            ? $this->resolveSourceRule($sourceRules, SalaryRuleSystemSource::LoanInstallment, $routingErrors)
+            : null;
 
         $loanItems = [];
         foreach ($installments as $inst) {
@@ -101,13 +119,20 @@ class PayrollService
                 'loan_id'          => $inst->loan_id,
                 'amount'           => round((float) $inst->amount, 2),
                 'due_month'        => $inst->due_month?->format('Y-m-d'),
+                'is_carried_over'  => $inst->due_month !== null && $inst->due_month->format('Y-m-d') < $startDate,
+                'salary_rule_code' => $loanRule?->code,
                 'remaining_amount' => round((float) (clone $remainingQuery)->sum('amount'), 2),
                 'remaining_count'  => (int) (clone $remainingQuery)->count(),
             ];
+
+            if ($loanRule !== null) {
+                $this->routeAmount($routing, $loanRule, (float) $inst->amount);
+                $routing['consumed']['loan_installment_ids'][] = (int) $inst->id;
+            }
         }
         $inputs['_LOAN_ITEMS'] = $loanItems;
 
-        // 2. جلب كافة المدخلات المتغيرة غير المعالجة (أو المرتبطة بالمسير الجاري تعديله)
+        // 2. جلب كافة المدخلات المتغيرة غير المعالجة حتى نهاية الفترة (بما فيها المتأخرة، أو المرتبطة بالمسير الجاري تعديله)
         $payrollInputs = PayrollInput::with('salaryRule.brackets')
             ->where('employee_id', $employee->id)
             ->where(function ($q) use ($editingBatchId): void {
@@ -116,75 +141,42 @@ class PayrollService
                     $q->orWhere('payroll_batch_id', $editingBatchId);
                 }
             })
-            ->whereBetween('date', [$startDate, $endDate])
+            ->where('date', '<=', $endDate)
             ->orderBy('date')
             ->orderBy('id')
             ->get();
 
-        $inputs['_INPUT_ITEMS'] = $payrollInputs->map(fn (PayrollInput $item): array => [
-            'id'               => $item->id,
-            'salary_rule_id'   => $item->salary_rule_id,
-            'salary_rule_code' => $item->salaryRule?->code,
-            'salary_rule_name' => $item->salaryRule?->name,
-            'type'             => $item->type,
-            'amount'           => round((float) $item->amount, 2),
-            'date'             => $item->date?->format('Y-m-d'),
-            'reason'           => $item->reason,
-        ])->values()->all();
+        $inputItems = [];
+        foreach ($payrollInputs as $item) {
+            $targetRule = $this->resolveInputRule($item, $sourceRules, $routingErrors);
 
-        // أ) معالجة المدخلات المرتبطة مباشرة بقاعدة راتب محددة (مثل الكشوفات أو أي استقطاع/بدل مخصص لحساب محاسبي مستقل)
-        $linkedInputs = $payrollInputs->filter(fn (PayrollInput $item): bool => $item->salary_rule_id !== null && $item->salaryRule !== null && $item->salaryRule->is_active);
-        $linkedRuleModels = [];
+            $inputItems[] = [
+                'id'               => $item->id,
+                'salary_rule_id'   => $targetRule?->id ?? $item->salary_rule_id,
+                'salary_rule_code' => $targetRule?->code,
+                'salary_rule_name' => $targetRule?->name,
+                'type'             => $item->type,
+                'amount'           => round((float) $item->amount, 2),
+                'date'             => $item->date?->format('Y-m-d'),
+                'is_carried_over'  => $item->date !== null && $item->date->format('Y-m-d') < $startDate,
+                'reason'           => $item->reason,
+            ];
 
-        foreach ($linkedInputs as $linkedItem) {
-            $linkedRule = $linkedItem->salaryRule;
-            $linkedCode = $linkedRule->code;
-            $inputs[$linkedCode] = round((float) ($inputs[$linkedCode] ?? 0.0) + (float) $linkedItem->amount, 2);
-            $linkedRuleModels[$linkedRule->id] = $linkedRule;
-        }
-        $inputs['_LINKED_RULE_MODELS'] = $linkedRuleModels;
-
-        // ب) معالجة المدخلات العامة (التوافق الكامل مع المدخلات غير المربوطة بقاعدة محددة)
-        $genericInputs = $payrollInputs->filter(fn (PayrollInput $item): bool => $item->salary_rule_id === null);
-
-        $totalBonus = (float) $genericInputs->where('type', 'bonus')->sum('amount');
-        $totalVariableAllowance = (float) $genericInputs->where('type', 'allowance')->sum('amount');
-        $totalPenalty = (float) $genericInputs->where('type', 'penalty')->sum('amount');
-        $totalVariableDeduction = (float) $genericInputs->where('type', 'deduction')->sum('amount');
-
-        $ruleCodes = $rules->pluck('code')->all();
-
-        // دعم فصل البدلات المتغيرة عن المكافآت إذا وُجدت قاعدة مستقلة، أو دمجهما في BONUS لمنع تجاهل أي مبلغ
-        if (in_array('VARIABLE_ALLOWANCE', $ruleCodes, true) || in_array('ALLOWANCE', $ruleCodes, true)) {
-            if ($totalBonus > 0) {
-                $inputs['BONUS'] = round($totalBonus, 2);
-            }
-            if ($totalVariableAllowance > 0) {
-                $inputs['VARIABLE_ALLOWANCE'] = round($totalVariableAllowance, 2);
-                $inputs['ALLOWANCE'] = round($totalVariableAllowance, 2);
-            }
-        } else {
-            $combinedAdditions = $totalBonus + $totalVariableAllowance;
-            if ($combinedAdditions > 0) {
-                $inputs['BONUS'] = round($combinedAdditions, 2);
+            if ($targetRule !== null) {
+                $this->routeAmount($routing, $targetRule, (float) $item->amount);
+                $routing['consumed']['payroll_input_ids'][] = (int) $item->id;
             }
         }
+        $inputs['_INPUT_ITEMS'] = $inputItems;
 
-        // دعم فصل الاستقطاعات المتغيرة عن الجزاءات إذا وُجدت قاعدة مستقلة، أو دمجهما في PENALTY لمنع تجاهل أي مبلغ
-        if (in_array('VARIABLE_DEDUCTION', $ruleCodes, true) || in_array('DEDUCTION', $ruleCodes, true)) {
-            if ($totalPenalty > 0) {
-                $inputs['PENALTY'] = round($totalPenalty, 2);
-            }
-            if ($totalVariableDeduction > 0) {
-                $inputs['VARIABLE_DEDUCTION'] = round($totalVariableDeduction, 2);
-                $inputs['DEDUCTION'] = round($totalVariableDeduction, 2);
-            }
-        } else {
-            $combinedDeductions = $totalPenalty + $totalVariableDeduction;
-            if ($combinedDeductions > 0) {
-                $inputs['PENALTY'] = round($combinedDeductions, 2);
-            }
+        if (!empty($routingErrors)) {
+            throw new Exception(
+                "تعذر احتساب راتب الموظف ({$employee->full_name}) لوجود مبالغ لا يمكن توجيهها لقاعدة راتب: "
+                . implode(' | ', array_unique($routingErrors))
+            );
         }
+
+        $inputs['_ROUTING'] = $routing;
 
         // 3. احتساب أيام الإجازات غير المدفوعة المعتمدة (is_paid = false) بتقاطعها الدقيق مع الفترة المالية
         $periodStartCarbon = Carbon::parse($startDate)->startOfDay();
@@ -262,6 +254,98 @@ class PayrollService
     }
 
     /**
+     * قواعد الرواتب المربوطة بمصادر النظام الآلية (مفهرسة بقيمة المصدر) مع ذاكرة مؤقتة طوال دورة الاحتساب
+     *
+     * @return array<string, SalaryRule>
+     */
+    protected function systemSourceRules(): array
+    {
+        if ($this->sourceRulesCache === null) {
+            $this->sourceRulesCache = SalaryRule::with('brackets')
+                ->whereNotNull('system_source')
+                ->get()
+                ->keyBy(fn (SalaryRule $rule): string => $rule->system_source->value)
+                ->all();
+        }
+
+        return $this->sourceRulesCache;
+    }
+
+    /**
+     * جلب القاعدة النشطة المربوطة بمصدر آلي، أو تسجيل خطأ توجيه واضح يرشد المستخدم للحل
+     *
+     * @param  array<string, SalaryRule>  $sourceRules
+     * @param  array<int, string>  $errors
+     */
+    protected function resolveSourceRule(array $sourceRules, SalaryRuleSystemSource $source, array &$errors): ?SalaryRule
+    {
+        $rule = $sourceRules[$source->value] ?? null;
+
+        if ($rule === null) {
+            $errors[] = "لا توجد قاعدة راتب مربوطة بمصدر ({$source->label()}). افتح قواعد الرواتب واختر (مصدر النظام: {$source->label()}) لقاعدة من فئة ({$source->requiredCategory()->label()}) ونوع (" . SalaryRuleType::Input->label() . ")";
+
+            return null;
+        }
+
+        if (!$rule->is_active) {
+            $errors[] = "قاعدة الراتب ({$rule->name}) المربوطة بمصدر ({$source->label()}) معطلة. فعّلها أو اربط المصدر بقاعدة نشطة";
+
+            return null;
+        }
+
+        return $rule;
+    }
+
+    /**
+     * تحديد قاعدة الراتب المستقبلة للمدخل المتغير: القاعدة المختارة صراحةً في الحركة، وإلا القاعدة المربوطة بمصدر نوعها
+     *
+     * @param  array<string, SalaryRule>  $sourceRules
+     * @param  array<int, string>  $errors
+     */
+    protected function resolveInputRule(PayrollInput $item, array $sourceRules, array &$errors): ?SalaryRule
+    {
+        $amountLabel = number_format((float) $item->amount, 2);
+        $dateLabel = $item->date?->format('Y-m-d') ?? '-';
+
+        if ($item->salary_rule_id === null) {
+            return $this->resolveSourceRule($sourceRules, SalaryRuleSystemSource::fromInputType($item->type), $errors);
+        }
+
+        $rule = $item->salaryRule;
+
+        if ($rule === null) {
+            $errors[] = "الحركة رقم ({$item->id}) بمبلغ {$amountLabel} بتاريخ {$dateLabel} مربوطة بقاعدة راتب مؤرشفة. عدّل الحركة واختر قاعدة نشطة";
+
+            return null;
+        }
+
+        if (!$rule->is_active) {
+            $errors[] = "الحركة رقم ({$item->id}) بمبلغ {$amountLabel} بتاريخ {$dateLabel} مربوطة بقاعدة الراتب المعطلة ({$rule->name}). فعّل القاعدة أو عدّل الحركة";
+
+            return null;
+        }
+
+        $requiredCategory = SalaryRuleSystemSource::categoryForInputType($item->type);
+        if ($rule->category !== $requiredCategory) {
+            $errors[] = "الحركة رقم ({$item->id}) بمبلغ {$amountLabel} مربوطة بالقاعدة ({$rule->name}) من فئة ({$rule->category->label()}) بينما نوعها يتطلب فئة ({$requiredCategory->label()})";
+
+            return null;
+        }
+
+        return $rule;
+    }
+
+    /**
+     * إضافة مبلغ موجه لقاعدة راتب في سجل التوجيه
+     */
+    protected function routeAmount(array &$routing, SalaryRule $rule, float $amount): void
+    {
+        $ruleId = (int) $rule->id;
+        $routing['amounts'][$ruleId] = round((float) ($routing['amounts'][$ruleId] ?? 0.0) + $amount, 2);
+        $routing['rules'][$ruleId] = $rule;
+    }
+
+    /**
      * حساب قسيمة راتب افتراضية (Preview) لموظف معين لفترة محددة مع كامل تفاصيل الشفافية
      */
     public function previewPayslip(Employee $employee, PayPeriod $period, PayrollRunType $runType, ?int $editingBatchId = null): array
@@ -289,19 +373,8 @@ class PayrollService
         $endDate = $period->end_date->format('Y-m-d');
         $isOvertimeOnly = ($runType === PayrollRunType::OvertimeOnly);
 
-        // 3. جلب سياسة الأوفرتايم المعتمدة أو تطبيق المعايير الافتراضية
-        $policy = $contract->overtimePolicy ?? new OvertimePolicy([
-            'working_days_per_month'      => 30,
-            'working_hours_per_day'       => 8,
-            'regular_rate'                => 1.5,
-            'weekend_rate'                => 2.0,
-            'holiday_rate'                => 2.0,
-            'is_daily_basis'              => false,
-            'wage_factor'                 => 1.0000,
-            'fixed_monthly_hours'         => null,
-            'tax_rate'                    => 0.00,
-            'tax_exempt_employment_types' => ['daily', 'temporary', 'يومية', 'مؤقت'],
-        ]);
+        // 3. سياسة العمل السارية على العقد (سياسة العقد أو سياسة المنشأة الافتراضية من الإعدادات)
+        $policy = $contract->effectiveWorkPolicy();
 
         // 4. تحميل سجلات الحضور مرة واحدة وتمريرها لمدخلات الخصم ومحرك الساعات
         $attendanceLogs = AttendanceLog::where('employee_id', $employee->id)
@@ -312,11 +385,14 @@ class PayrollService
             $employee,
             $startDate,
             $endDate,
-            $rules,
             $attendanceLogs,
             $isOvertimeOnly,
             $editingBatchId
         );
+
+        // سجل توجيه المبالغ المتغيرة (الأقساط والمدخلات) إلى قواعدها، وقائمة ما سيُستهلك فعلياً في القسيمة
+        $routing = $automatedInputs['_ROUTING'];
+        unset($automatedInputs['_ROUTING']);
 
         $timeEvaluations = $this->timeEvaluation->evaluatePeriod(
             $employee,
@@ -351,7 +427,7 @@ class PayrollService
             : $basicSalary;
 
         $wageFactor = (float) ($policy->wage_factor > 0 ? $policy->wage_factor : 1.0000);
-        $workingDaysPerMonth = (int) ($policy->working_days_per_month > 0 ? $policy->working_days_per_month : 30);
+        $workingDaysPerMonth = $policy->effectiveWorkingDays();
         $workingHoursPerDay = (float) ($policy->working_hours_per_day > 0 ? $policy->working_hours_per_day : 8.0);
 
         if (!empty($policy->fixed_monthly_hours) && (int) $policy->fixed_monthly_hours > 0) {
@@ -386,9 +462,9 @@ class PayrollService
         $grossOvertime = $holidayEarnings + $weekendEarnings + $regularEarnings;
 
         // التحقق الديناميكي من الفئات المعفاة من الضريبة
-        $exemptTypes = is_array($policy->tax_exempt_employment_types) && !empty($policy->tax_exempt_employment_types)
+        $exemptTypes = is_array($policy->tax_exempt_employment_types)
             ? array_map(static fn ($v) => mb_strtolower(trim((string) $v)), $policy->tax_exempt_employment_types)
-            : ['daily', 'temporary', 'يومية', 'مؤقت'];
+            : [];
 
         $rawEmpType = $employee->employment_type instanceof BackedEnum
             ? (string) $employee->employment_type->value
@@ -402,10 +478,11 @@ class PayrollService
         $overtimeTax = round($grossOvertime * $effectiveTaxRate, 2);
         $netOvertime = round($grossOvertime - $overtimeTax, 2);
 
-        // 7. تهيئة ذاكرة السياق الحسابي (Context) بكافة القيم الديناميكية وتفاصيل الشفافية
-        $context = array_merge([
+        // 7. تهيئة ذاكرة السياق الحسابي (Context): كل متغيرات النظام معرّفة دائماً (صفر افتراضياً) ثم القيم الفعلية
+        $context = array_merge(PayrollContextVariables::zeroContext(), [
             'BASIC'                => $isOvertimeOnly ? 0.0 : $proratedBasic,
             'CONTRACT_BASIC'       => $basicSalary,
+            'DAILY_WAGE'           => round($policy->dailyWage($basicSalary), 4),
             'WAGE_FACTOR'          => $wageFactor,
             'STANDARD_HOURS'       => $standardMonthlyHours,
             'WORKING_DAYS'         => $workingDaysPerMonth,
@@ -427,9 +504,6 @@ class PayrollService
             'IS_DAILY_WORKER'      => $isDailyWorker ? 1 : 0,
             'OVERTIME_AMOUNT'      => round($grossOvertime, 2),
         ], $automatedInputs, $timeEvaluations);
-
-        $linkedRuleModels = $automatedInputs['_LINKED_RULE_MODELS'] ?? [];
-        unset($automatedInputs['_LINKED_RULE_MODELS']);
 
         // تحميل الشرائح المتدرجة لقواعد الهيكل لمنع استعلامات N+1
         if ($rules instanceof Collection) {
@@ -464,24 +538,30 @@ class PayrollService
             $contractRuleOverrides[$rId] = round((float) ($contractRuleOverrides[$rId] ?? 0.0) + (float) $customRule->value, 4);
         }
 
-        // دمج قواعد الهيكل + القواعد المخصصة على العقد + القواعد المرتبطة بالمدخلات المتغيرة (بدون تكرار)
-        $effectiveRules = collect($rules->all());
-        $existingRuleIds = $effectiveRules->pluck('id')->all();
+        // دمج قواعد الهيكل + القواعد المخصصة على العقد + القواعد المستقبلة للمبالغ المتغيرة (بدون تكرار)
+        $structureRules = array_values($rules->all());
+        $existingRuleIds = array_map(static fn (SalaryRule $r): int => (int) $r->id, $structureRules);
+        $extraRules = [];
 
         foreach ($contractCustomRules as $customRule) {
             $ruleModel = $customRule->salaryRule;
-            if ($ruleModel && !in_array($ruleModel->id, $existingRuleIds, true)) {
-                $effectiveRules->push($ruleModel);
-                $existingRuleIds[] = $ruleModel->id;
+            if ($ruleModel && !in_array((int) $ruleModel->id, $existingRuleIds, true)) {
+                $extraRules[] = $ruleModel;
+                $existingRuleIds[] = (int) $ruleModel->id;
             }
         }
 
-        foreach ($linkedRuleModels as $linkedRule) {
-            if (!in_array($linkedRule->id, $existingRuleIds, true)) {
-                $effectiveRules->push($linkedRule);
-                $existingRuleIds[] = $linkedRule->id;
+        // القواعد التي تدخل القسيمة فقط لاستقبال مبالغ متغيرة (ليست في الهيكل ولا مخصصة على العقد) تساهم بمبلغها الموجه فقط
+        $itemOnlyRuleIds = [];
+        foreach ($routing['rules'] as $routedRule) {
+            if (!in_array((int) $routedRule->id, $existingRuleIds, true)) {
+                $extraRules[] = $routedRule;
+                $existingRuleIds[] = (int) $routedRule->id;
+                $itemOnlyRuleIds[(int) $routedRule->id] = true;
             }
         }
+
+        $effectiveRules = $this->orderEffectiveRules($structureRules, $extraRules);
 
         $lines = [];
         $totalAllowances = 0.0;
@@ -507,26 +587,33 @@ class PayrollService
 
             $hasContractOverride = array_key_exists((int) $rule->id, $contractRuleOverrides);
             $contractOverrideValue = $hasContractOverride ? (float) $contractRuleOverrides[(int) $rule->id] : null;
-            $linkedInputValue = isset($linkedRuleModels[$rule->id]) ? (float) ($context[$code] ?? 0.0) : 0.0;
+            $routedAmount = (float) ($routing['amounts'][(int) $rule->id] ?? 0.0);
 
-            if ($rule->type === SalaryRuleType::Fixed) {
+            if (isset($itemOnlyRuleIds[(int) $rule->id])) {
+                // قاعدة دخلت القسيمة لاستقبال مبالغ متغيرة فقط: لا تُطبق قيمتها أو معادلتها الأساسية على الموظف
+                $amount = $routedAmount;
+            } elseif ($rule->type === SalaryRuleType::Fixed) {
                 if ($code === 'BASIC') {
                     $amount = (float) $context['BASIC'];
                 } elseif ($hasContractOverride) {
-                    $amount = $contractOverrideValue + $linkedInputValue;
+                    $amount = $contractOverrideValue + $routedAmount;
                 } else {
-                    $amount = (float) $rule->value + $linkedInputValue;
+                    $amount = (float) $rule->value + $routedAmount;
                 }
             } elseif ($rule->type === SalaryRuleType::Percentage) {
-                $baseValue = (float) ($context[$rule->percentage_of_code] ?? 0.0);
+                $baseValue = $this->resolveContextCode($rule->percentage_of_code, $context, $code);
                 $rate = $hasContractOverride ? $contractOverrideValue : (float) $rule->value;
-                $amount = ($baseValue * ($rate / 100.0)) + $linkedInputValue;
+                $amount = ($baseValue * ($rate / 100.0)) + $routedAmount;
             } elseif ($rule->type === SalaryRuleType::Formula) {
-                $amount = $this->evaluateFormula($rule->formula_expression, $context, $code) + $linkedInputValue;
+                $amount = $this->evaluateFormula($rule->formula_expression, $context, $code) + $routedAmount;
             } elseif ($rule->type === SalaryRuleType::Input) {
-                $amount = (float) ($context[$code] ?? 0.0) + ($contractOverrideValue ?? 0.0);
+                // المدخل الخارجي: المبالغ الموجهة إليه + القيمة المخصصة على العقد (+ قيمة المحرك للأكواد التي يحسبها النظام مثل الإضافي)
+                $engineValue = in_array(strtoupper($code), PayrollContextVariables::RULE_OVERRIDABLE, true)
+                    ? (float) ($context[strtoupper($code)] ?? 0.0)
+                    : 0.0;
+                $amount = $engineValue + $routedAmount + ($contractOverrideValue ?? 0.0);
             } elseif ($rule->type === SalaryRuleType::Bracket) {
-                $amount = $this->evaluateBrackets($rule, $context) + $linkedInputValue;
+                $amount = $this->evaluateBrackets($rule, $context) + $routedAmount;
             }
 
             $roundedAmount = round((float) $amount, 2);
@@ -670,6 +757,8 @@ class PayrollService
                 'net_salary'                  => $netSalary,
             ],
             'disbursement'   => $disbursementInfo,
+            // ما استُهلك فعلياً في بنود القسيمة (يُعتمد عليه وحده في تعليم الأقساط والمدخلات كمعالجة عند الترحيل)
+            'consumed'       => $routing['consumed'],
             'transparency'   => [
                 'input_items'         => $automatedInputs['_INPUT_ITEMS'] ?? [],
                 'loan_items'          => $automatedInputs['_LOAN_ITEMS'] ?? [],
@@ -677,9 +766,96 @@ class PayrollService
                 'unpaid_leave_ranges' => $automatedInputs['_UNPAID_LEAVE_RANGES'] ?? [],
                 'delay_minutes'       => (int) ($automatedInputs['DELAY_MINUTES'] ?? 0),
                 'early_leave_minutes' => (int) ($automatedInputs['EARLY_LEAVE_MINUTES'] ?? 0),
+                // المخالفات المعلقة بانتظار قرار التحقيق: لا تؤثر على هذه القسيمة، وتُخصم في مسير لاحق إن اعتُمدت بأثر مالي
+                'pending_disciplinary_actions' => $isOvertimeOnly ? [] : $this->pendingDisciplinaryActions($employee, $endDate),
             ],
             'raw_inputs'     => $context,
         ];
+    }
+
+    /**
+     * المخالفات التأديبية المعلقة للموظف حتى نهاية الفترة (للتنبيه في المعاينة فقط دون أي أثر على الاحتساب)
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    protected function pendingDisciplinaryActions(Employee $employee, string $endDate): array
+    {
+        return EmployeeDisciplinaryAction::with('violationType:id,name')
+            ->where('employee_id', $employee->id)
+            ->where('status', EmployeeDisciplinaryAction::STATUS_PENDING)
+            ->where('violation_date', '<=', $endDate)
+            ->orderBy('violation_date')
+            ->orderBy('id')
+            ->get()
+            ->map(fn (EmployeeDisciplinaryAction $action): array => [
+                'id'                         => $action->id,
+                'number'                     => $action->number,
+                'violation_type_name'        => $action->violationType?->name,
+                'violation_date'             => $action->violation_date?->format('Y-m-d'),
+                'step_order'                 => (int) $action->step_order,
+                'action_type_label'          => $action->action_type_label,
+                'expected_deduction_amount'  => round((float) $action->deduction_amount, 2),
+            ])
+            ->values()
+            ->all();
+    }
+
+    /**
+     * ترتيب القواعد الفعالة: قواعد الهيكل بترتيبها، ثم إدراج الاستحقاقات الإضافية بعد آخر استحقاق في الهيكل
+     * (لتدخل في الإجمالي قبل الاستقطاعات المحسوبة عليه)، وإلحاق الاستقطاعات ومساهمات الشركة الإضافية في النهاية.
+     *
+     * @param  array<int, SalaryRule>  $structureRules
+     * @param  array<int, SalaryRule>  $extraRules
+     */
+    protected function orderEffectiveRules(array $structureRules, array $extraRules): SupportCollection
+    {
+        $extraAllowances = array_values(array_filter(
+            $extraRules,
+            static fn (SalaryRule $r): bool => $r->category === SalaryRuleCategory::Allowance
+        ));
+        $extraOthers = array_values(array_filter(
+            $extraRules,
+            static fn (SalaryRule $r): bool => $r->category !== SalaryRuleCategory::Allowance
+        ));
+
+        $lastAllowanceIndex = -1;
+        foreach ($structureRules as $index => $structureRule) {
+            if ($structureRule->category === SalaryRuleCategory::Allowance) {
+                $lastAllowanceIndex = $index;
+            }
+        }
+
+        $ordered = array_merge(
+            array_slice($structureRules, 0, $lastAllowanceIndex + 1),
+            $extraAllowances,
+            array_slice($structureRules, $lastAllowanceIndex + 1),
+            $extraOthers
+        );
+
+        return collect($ordered);
+    }
+
+    /**
+     * قراءة قيمة كود (قاعدة سابقة أو متغير نظام) من السياق الحسابي مع رسالة واضحة عند عدم تعريفه بدلاً من اعتباره صفراً
+     */
+    protected function resolveContextCode(?string $sourceCode, array $context, string $ruleCode): float
+    {
+        $sourceCode = trim((string) $sourceCode);
+
+        if ($sourceCode === '') {
+            throw new Exception("قاعدة الراتب ({$ruleCode}) من نوع نسبة مئوية ولا يوجد كود محدد لاحتساب النسبة منه.");
+        }
+
+        if (array_key_exists($sourceCode, $context)) {
+            return (float) $context[$sourceCode];
+        }
+
+        $upper = strtoupper($sourceCode);
+        if (array_key_exists($upper, $context)) {
+            return (float) $context[$upper];
+        }
+
+        throw new Exception("قاعدة الراتب ({$ruleCode}) تحتسب من الكود ({$sourceCode}) غير المعرف في السياق الحسابي؛ تأكد من وجود القاعدة وأن ترتيبها في الهيكل يسبق هذه القاعدة.");
     }
 
     /**
@@ -691,7 +867,7 @@ class PayrollService
         if (!empty($rule->formula_expression)) {
             $base = $this->evaluateFormula($rule->formula_expression, $context, $rule->code);
         } elseif (!empty($rule->percentage_of_code)) {
-            $base = (float) ($context[$rule->percentage_of_code] ?? 0.0);
+            $base = $this->resolveContextCode($rule->percentage_of_code, $context, $rule->code);
         } else {
             $base = (float) ($context['BASIC'] ?? 0.0);
         }

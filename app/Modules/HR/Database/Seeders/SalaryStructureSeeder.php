@@ -13,35 +13,30 @@ class SalaryStructureSeeder extends Seeder
         // 1. إنشاء الهيكل
         $structure = SalaryStructure::updateOrCreate(
             ['name' => 'هيكل الراتب القياسي'],
-            ['description' => 'يشمل الأساسي، السكن، النقل، والتأمينات']
+            ['description' => 'يشمل الأساسي، السكن، النقل، التأمينات، خصم الإجازات غير المدفوعة، السلف والجمعية']
         );
 
-        // 2. جلب القواعد التي زرعناها سابقاً
-        $rules = SalaryRule::whereIn('code', [
-            'BASIC', 'HOUSING', 'TRANS', 'GOSI', 'ABSENCE', 'LOAN', 'SOCIETY'
-        ])->get();
+        // 2. الترتيب مهم: الأساسي -> البدلات -> الاستقطاعات
+        // ملاحظة: قواعد مصادر النظام (المكافآت، البدلات والاستقطاعات المتغيرة، الجزاءات) تُضاف تلقائياً للقسيمة عند وجود مبالغ لها
+        // ولا يوجد خصم آلي للغياب: يصدر بقرار تأديبي معتمد يصل للمسير عبر مصدر الجزاءات
+        $sequences = [
+            'BASIC'        => 1,
+            'HOUSING'      => 2,
+            'TRANS'        => 3,
+            'GOSI'         => 10,
+            'UNPAID_LEAVE' => 11,
+            'LOAN'         => 12,
+            'SOCIETY'      => 13,
+        ];
 
-        // 3. ربط القواعد بالهيكل مع تحديد الترتيب
-        // الترتيب مهم: الأساسي (1) -> البدلات -> الخصومات -> الصافي
+        $rules = SalaryRule::whereIn('code', array_keys($sequences))->get();
+
         $syncData = [];
         foreach ($rules as $rule) {
-            // نستخدم الـ sequence المخزن في القاعدة كترتيب افتراضي
-            // (أو يمكننا تحديده يدوياً هنا)
-            $sequence = match($rule->code) {
-                'BASIC' => 1,
-                'HOUSING' => 2,
-                'TRANS' => 3,
-                'GOSI' => 10,
-                'ABSENCE' => 11,
-                'LOAN' => 12,
-                'SOCIETY' => 13,
-                default => 99
-            };
-
-            $syncData[$rule->id] = ['sequence' => $sequence];
+            $syncData[$rule->id] = ['sequence' => $sequences[$rule->code]];
         }
 
-        // الحفظ في جدول structure_rules
-        $structure->rules()->sync($syncData);
+        // 3. الإضافة دون فصل أي قواعد أضافتها المنشأة للهيكل مسبقاً
+        $structure->rules()->syncWithoutDetaching($syncData);
     }
 }

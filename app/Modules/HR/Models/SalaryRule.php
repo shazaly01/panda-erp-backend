@@ -8,6 +8,7 @@ use App\Modules\Accounting\Models\Account;
 use App\Modules\Accounting\Models\AccountMapping;
 use App\Modules\HR\Enums\DeductionStage;
 use App\Modules\HR\Enums\SalaryRuleCategory;
+use App\Modules\HR\Enums\SalaryRuleSystemSource;
 use App\Modules\HR\Enums\SalaryRuleType;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -25,6 +26,7 @@ class SalaryRule extends Model
         'category',
         'deduction_stage',
         'type',
+        'system_source',
         'value',
         'percentage_of_code',
         'formula_expression',
@@ -40,6 +42,7 @@ class SalaryRule extends Model
         'category'          => SalaryRuleCategory::class,
         'deduction_stage'   => DeductionStage::class,
         'type'              => SalaryRuleType::class,
+        'system_source'     => SalaryRuleSystemSource::class,
         'value'             => 'decimal:4',
         'account_id'        => 'integer',
         'credit_account_id' => 'integer',

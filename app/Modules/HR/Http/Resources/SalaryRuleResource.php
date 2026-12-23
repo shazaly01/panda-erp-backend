@@ -29,6 +29,10 @@ class SalaryRuleResource extends JsonResource
             'deduction_stage' => $this->deduction_stage?->value ?? 'pre_net',
             'type'            => $this->type?->value,
 
+            // المصدر الآلي الذي تستقبل القاعدة مبالغه (أقساط السلف، الجزاءات، ...)
+            'system_source'       => $this->system_source?->value,
+            'system_source_label' => $this->system_source?->label(),
+
             // تحويل القيمة لرقم عشري لضمان الدقة
             'value' => $this->value !== null ? (float) $this->value : null,
 

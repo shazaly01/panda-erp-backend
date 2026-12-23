@@ -7,8 +7,12 @@ namespace App\Modules\HR\Http\Requests\SalaryRule;
 use App\Modules\Accounting\Models\Account;
 use App\Modules\HR\Enums\DeductionStage;
 use App\Modules\HR\Enums\SalaryRuleCategory;
+use App\Modules\HR\Enums\SalaryRuleSystemSource;
 use App\Modules\HR\Enums\SalaryRuleType;
+use App\Modules\HR\Models\SalaryRule;
+use App\Modules\HR\Support\PayrollContextVariables;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\Enum;
 
 class SalaryRuleRequest extends FormRequest
@@ -43,6 +47,19 @@ class SalaryRuleRequest extends FormRequest
             $merged['credit_account_id'] = null;
         }
 
+        // توحيد الأكواد بالأحرف الكبيرة لتطابق المتغيرات في المعادلات والسياق الحسابي
+        if (is_string($this->input('code'))) {
+            $merged['code'] = strtoupper(trim($this->input('code')));
+        }
+
+        if (is_string($this->input('percentage_of_code')) && trim($this->input('percentage_of_code')) !== '') {
+            $merged['percentage_of_code'] = strtoupper(trim($this->input('percentage_of_code')));
+        }
+
+        if ($this->has('system_source') && $this->input('system_source') === '') {
+            $merged['system_source'] = null;
+        }
+
         if (!empty($merged)) {
             $this->merge($merged);
         }
@@ -72,6 +89,8 @@ class SalaryRuleRequest extends FormRequest
                 'required',
                 'string',
                 'max:50',
+                'regex:/^[A-Z][A-Z0-9_]*$/',
+                Rule::notIn(PayrollContextVariables::reservedCodes()),
                 'unique:salary_rules,code,' . $ruleId,
             ],
 
@@ -80,10 +99,48 @@ class SalaryRuleRequest extends FormRequest
             'type'            => ['required', new Enum(SalaryRuleType::class)],
             'value'           => ['nullable', 'numeric', 'min:0'],
 
+            // ربط القاعدة بمصدر آلي (قاعدة واحدة لكل مصدر، بفئة متوافقة ونوع مدخل خارجي)
+            'system_source' => [
+                'nullable',
+                new Enum(SalaryRuleSystemSource::class),
+                Rule::unique('salary_rules', 'system_source')->ignore($ruleId),
+                function ($attribute, $value, $fail): void {
+                    if ($value === null || $value === '') {
+                        return;
+                    }
+
+                    $source = SalaryRuleSystemSource::tryFrom((string) $value);
+                    if ($source === null) {
+                        return;
+                    }
+
+                    if ($this->input('category') !== $source->requiredCategory()->value) {
+                        $fail("المصدر ({$source->label()}) يتطلب قاعدة من فئة ({$source->requiredCategory()->label()}).");
+                    }
+
+                    if ($this->input('type') !== SalaryRuleType::Input->value) {
+                        $fail("القاعدة المربوطة بمصدر آلي يجب أن تكون من نوع (" . SalaryRuleType::Input->label() . ") لأن قيمتها تأتي من المصدر.");
+                    }
+                },
+            ],
+
             'percentage_of_code' => [
                 'nullable',
                 'string',
                 'required_if:type,' . SalaryRuleType::Percentage->value,
+                function ($attribute, $value, $fail) use ($ruleId): void {
+                    if ($value === null || $value === '') {
+                        return;
+                    }
+
+                    $isKnownRule = SalaryRule::where('code', $value)
+                        ->when($ruleId, fn ($q) => $q->where('id', '!=', $ruleId))
+                        ->exists();
+
+                    if (!$isKnownRule && !PayrollContextVariables::isSystemVariable((string) $value)) {
+                        $fail("الكود ({$value}) ليس قاعدة راتب معرفة ولا متغيراً من متغيرات النظام.");
+                    }
+                },
             ],
 
             'formula_expression' => [
@@ -156,6 +213,9 @@ class SalaryRuleRequest extends FormRequest
     public function messages(): array
     {
         return [
+            'code.regex'                             => 'كود القاعدة يجب أن يبدأ بحرف إنجليزي ويحتوي فقط على أحرف إنجليزية كبيرة وأرقام وشرطة سفلية (مثل HOUSING_ALLOWANCE).',
+            'code.not_in'                            => 'هذا الكود محجوز كمتغير من متغيرات النظام في المعادلات ولا يمكن استخدامه ككود قاعدة.',
+            'system_source.unique'                   => 'هذا المصدر مربوط بقاعدة راتب أخرى بالفعل؛ لكل مصدر قاعدة واحدة فقط.',
             'account_id.exists'                      => 'الحساب المحاسبي المختار غير موجود في شجرة الحسابات.',
             'credit_account_id.exists'               => 'الحساب الدائن المختار غير موجود في شجرة الحسابات.',
             'credit_account_id.different'            => 'لا يمكن أن يكون حساب المصروف (المدين) وحساب الالتزام (الدائن) متطابقين.',

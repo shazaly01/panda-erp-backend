@@ -71,6 +71,14 @@ class Contract extends Model
         return $this->belongsTo(OvertimePolicy::class, 'overtime_policy_id');
     }
 
+    /**
+     * سياسة العمل السارية على العقد: سياسة العقد المحددة أو سياسة المنشأة الافتراضية
+     */
+    public function effectiveWorkPolicy(): OvertimePolicy
+    {
+        return $this->overtimePolicy ?? OvertimePolicy::systemDefault();
+    }
+
     public function payGroup(): BelongsTo
     {
         return $this->belongsTo(PayGroup::class, 'pay_group_id');

@@ -17,7 +17,6 @@ use Carbon\Carbon;
 use Exception;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
-use Throwable;
 
 class DisciplinaryEngineService
 {
@@ -170,14 +169,13 @@ class DisciplinaryEngineService
             ?? $employee->activeContract
             ?? $employee->currentContract;
 
-        $basicSalary = (float) ($contract?->basic_salary ?? 0.0);
-        $workingDays = (int) ($contract?->overtimePolicy?->working_days_per_month ?? 30);
-
-        if ($workingDays <= 0) {
-            $workingDays = 30;
+        if (!$contract) {
+            throw new Exception("لا يمكن احتساب الخصم المالي للجزاء لأن الموظف ({$employee->full_name}) لا يملك عقد عمل ساري بتاريخ المخالفة ({$violationDate->toDateString()}).");
         }
 
-        $dailyWage = $workingDays > 0 ? ($basicSalary / $workingDays) : 0.0;
+        // أجر اليوم من المرجع الموحد المستخدم في مسير الرواتب (سياسة عمل العقد أو سياسة المنشأة الافتراضية)
+        $basicSalary = (float) $contract->basic_salary;
+        $dailyWage = $contract->effectiveWorkPolicy()->dailyWage($basicSalary);
         $deductionValue = (float) $rule->deduction_value;
 
         return match ($rule->deduction_type) {
@@ -659,11 +657,6 @@ class DisciplinaryEngineService
      */
     protected function generateActionNumber(): string
     {
-        try {
-            return $this->sequenceService->generateNumber('hr_disciplinary_action');
-        } catch (Throwable) {
-            $nextId = ((int) EmployeeDisciplinaryAction::withTrashed()->max('id')) + 1;
-            return 'DA-' . now()->format('Y') . '-' . str_pad((string) $nextId, 5, '0', STR_PAD_LEFT);
-        }
+        return $this->sequenceService->generateNumber('hr_disciplinary_action');
     }
 }

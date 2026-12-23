@@ -46,4 +46,30 @@ class OvertimePolicy extends Model
     {
         return $this->hasMany(Contract::class);
     }
+
+    /**
+     * سياسة العمل الافتراضية للمنشأة (غير محفوظة) من إعدادات config/hr.php
+     */
+    public static function systemDefault(): self
+    {
+        return new self((array) config('hr.default_work_policy', []));
+    }
+
+    /**
+     * أيام العمل الشهرية المعتمدة كمقسوم لأجر اليوم
+     */
+    public function effectiveWorkingDays(): int
+    {
+        $days = (int) $this->working_days_per_month;
+
+        return $days > 0 ? $days : (int) config('hr.default_work_policy.working_days_per_month', 30);
+    }
+
+    /**
+     * أجر اليوم المعتمد (المرجع الموحد للرواتب والجزاءات)
+     */
+    public function dailyWage(float $basicSalary): float
+    {
+        return $basicSalary / $this->effectiveWorkingDays();
+    }
 }

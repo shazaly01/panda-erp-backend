@@ -315,31 +315,34 @@ class PayrollPostingService
                     );
                 }
 
-                // 7. إغلاق أقساط السلف المصروفة والمدخلات المالية المرتبطة بالفترة وربطها برقم المسير
+                // 7. إغلاق أقساط السلف والمدخلات المالية التي استُهلكت فعلياً في بنود القسيمة فقط وربطها برقم المسير
                 if ($runType === PayrollRunType::Regular) {
-                    $dueInstallmentsQuery = LoanInstallment::whereHas('loan', function ($q) use ($employee): void {
-                            $q->where('employee_id', $employee->id)
-                              ->where('status', 'paid_to_employee');
-                        })
-                        ->where('status', 'pending')
-                        ->whereBetween('due_month', [$startDate, $endDate]);
+                    $consumedInstallmentIds = $payslipData['consumed']['loan_installment_ids'] ?? [];
+                    $consumedInputIds = $payslipData['consumed']['payroll_input_ids'] ?? [];
 
-                    $deductedLoanIds = (clone $dueInstallmentsQuery)->pluck('loan_id')->unique()->all();
+                    if (!empty($consumedInstallmentIds)) {
+                        $consumedInstallmentsQuery = LoanInstallment::whereIn('id', $consumedInstallmentIds)
+                            ->where('status', 'pending');
 
-                    $dueInstallmentsQuery->update([
-                        'status'           => 'deducted',
-                        'payroll_batch_id' => $payrollBatch->id,
-                    ]);
+                        $deductedLoanIds = (clone $consumedInstallmentsQuery)->pluck('loan_id')->unique()->all();
 
-                    $this->syncLoanCompletionStatuses($deductedLoanIds);
-
-                    PayrollInput::where('employee_id', $employee->id)
-                        ->where('is_processed', false)
-                        ->whereBetween('date', [$startDate, $endDate])
-                        ->update([
-                            'is_processed'     => true,
+                        $consumedInstallmentsQuery->update([
+                            'status'           => 'deducted',
                             'payroll_batch_id' => $payrollBatch->id,
                         ]);
+
+                        $this->syncLoanCompletionStatuses($deductedLoanIds);
+                    }
+
+                    if (!empty($consumedInputIds)) {
+                        PayrollInput::whereIn('id', $consumedInputIds)
+                            ->where('employee_id', $employee->id)
+                            ->where('is_processed', false)
+                            ->update([
+                                'is_processed'     => true,
+                                'payroll_batch_id' => $payrollBatch->id,
+                            ]);
+                    }
                 }
             }
 
@@ -991,9 +994,6 @@ class PayrollPostingService
                 throw new Exception("الفترة المالية المرتبطة بهذا المسير غير موجودة.");
             }
 
-            $startDate = $period->start_date->format('Y-m-d');
-            $endDate = $period->end_date->format('Y-m-d');
-
             // 1. معالجة القيد المحاسبي للاستحقاق
             if ($batch->journalEntry) {
                 $this->reverseJournalEntry(
@@ -1027,25 +1027,12 @@ class PayrollPostingService
                     ->unique()
                     ->all();
 
-                $updatedByBatch = LoanInstallment::where('payroll_batch_id', $batch->id)
+                LoanInstallment::where('payroll_batch_id', $batch->id)
                     ->where('status', 'deducted')
                     ->update([
                         'status'           => 'pending',
                         'payroll_batch_id' => null,
                     ]);
-
-                if ($updatedByBatch === 0) {
-                    $employeeIds = $batch->payslips()->pluck('employee_id')->toArray();
-                    if (!empty($employeeIds)) {
-                        $fallbackQuery = LoanInstallment::whereHas('loan', fn ($q) => $q->whereIn('employee_id', $employeeIds))
-                            ->whereNull('payroll_batch_id')
-                            ->where('status', 'deducted')
-                            ->whereBetween('due_month', [$startDate, $endDate]);
-
-                        $rollbackLoanIds = (clone $fallbackQuery)->pluck('loan_id')->unique()->all();
-                        $fallbackQuery->update(['status' => 'pending']);
-                    }
-                }
 
                 $this->syncLoanCompletionStatuses($rollbackLoanIds);
 

@@ -28,6 +28,7 @@ use App\Modules\HR\Enums\PaymentMethod;
 use App\Modules\HR\Enums\PayrollRunType;
 use App\Modules\HR\Enums\SalaryFrequency;
 use App\Modules\HR\Enums\SalaryRuleCategory;
+use App\Modules\HR\Enums\SalaryRuleSystemSource;
 use App\Modules\HR\Enums\SalaryRuleType;
 use App\Modules\HR\Models\Contract;
 use App\Modules\HR\Models\ContractSalaryRule;
@@ -723,6 +724,7 @@ class PayrollRegressionAndCycleTest extends ApiTestCase
             'category'        => SalaryRuleCategory::Deduction,
             'deduction_stage' => DeductionStage::PostNet,
             'type'            => SalaryRuleType::Input,
+            'system_source'   => SalaryRuleSystemSource::LoanInstallment,
             'account_id'      => $loansAssetAccount->id,
             'is_active'       => true,
         ]);
