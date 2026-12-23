@@ -2,6 +2,7 @@
 
 namespace App\Modules\HR\Database\Seeders;
 
+use App\Modules\HR\Enums\DeductionStage;
 use App\Modules\HR\Enums\SalaryRuleCategory;
 use App\Modules\HR\Enums\SalaryRuleSystemSource;
 use App\Modules\HR\Enums\SalaryRuleType;
@@ -93,6 +94,7 @@ class SalaryRulesSeeder extends Seeder
                 'name'                => 'السلفيات',
                 'code'                => 'LOAN',
                 'category'            => SalaryRuleCategory::Deduction,
+                'deduction_stage'     => DeductionStage::PostNet,
                 'type'                => SalaryRuleType::Input,
                 'system_source'       => SalaryRuleSystemSource::LoanInstallment,
                 'account_mapping_key' => 'hr_employee_loans',
@@ -113,6 +115,7 @@ class SalaryRulesSeeder extends Seeder
                 'name'                => 'الاستقطاعات المتغيرة',
                 'code'                => 'VARIABLE_DEDUCTION',
                 'category'            => SalaryRuleCategory::Deduction,
+                'deduction_stage'     => DeductionStage::PostNet,
                 'type'                => SalaryRuleType::Input,
                 'system_source'       => SalaryRuleSystemSource::VariableDeduction,
                 'account_mapping_key' => 'hr_other_deductions_payable',
@@ -123,6 +126,7 @@ class SalaryRulesSeeder extends Seeder
                 'name'                => 'الجمعية',
                 'code'                => 'SOCIETY',
                 'category'            => SalaryRuleCategory::Deduction,
+                'deduction_stage'     => DeductionStage::PostNet,
                 'type'                => SalaryRuleType::Input,
                 'account_mapping_key' => 'hr_other_deductions_payable',
                 'description'         => 'مساهمة الموظف في الجمعية',
@@ -130,11 +134,13 @@ class SalaryRulesSeeder extends Seeder
         ];
 
         foreach ($rules as $definition) {
-            $rule = SalaryRule::firstOrCreate(
+            // البحث يشمل البنود المؤرشفة لأن قيد تفرّد الكود يشملها؛ البند المؤرشف قرار إداري لا يُعاد إنشاؤه
+            $rule = SalaryRule::withTrashed()->firstOrCreate(
                 ['code' => $definition['code']],
                 [
                     'name'                => $definition['name'],
                     'category'            => $definition['category'],
+                    'deduction_stage'     => $definition['deduction_stage'] ?? DeductionStage::PreNet,
                     'type'                => $definition['type'],
                     'value'               => $definition['value'] ?? 0,
                     'formula_expression'  => $definition['formula_expression'] ?? null,
@@ -149,11 +155,16 @@ class SalaryRulesSeeder extends Seeder
     }
 
     /**
-     * ربط القاعدة بمصدرها الآلي إن كان المصدر غير مربوط بقاعدة أخرى وكانت فئة القاعدة متوافقة معه
+     * ربط القاعدة بمصدرها الآلي بنفس شروط شاشة القواعد: قاعدة نشطة غير مؤرشفة، من نوع مدخل خارجي،
+     * بفئة متوافقة مع المصدر، والمصدر غير مربوط بقاعدة أخرى
      */
     protected function bindSystemSource(SalaryRule $rule, ?SalaryRuleSystemSource $source): void
     {
         if ($source === null || $rule->system_source !== null) {
+            return;
+        }
+
+        if ($rule->trashed() || ! $rule->is_active || $rule->type !== SalaryRuleType::Input) {
             return;
         }
 

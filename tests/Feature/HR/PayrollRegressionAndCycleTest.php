@@ -718,15 +718,12 @@ class PayrollRegressionAndCycleTest extends ApiTestCase
             'is_active'  => true,
         ]);
 
-        $loanDedRule = SalaryRule::create([
-            'name'            => 'خصم السلفية',
-            'code'            => 'LOAN_DEDUCTION',
-            'category'        => SalaryRuleCategory::Deduction,
-            'deduction_stage' => DeductionStage::PostNet,
-            'type'            => SalaryRuleType::Input,
-            'system_source'   => SalaryRuleSystemSource::LoanInstallment,
-            'account_id'      => $loansAssetAccount->id,
-            'is_active'       => true,
+        // بند استقبال أقساط السلف يُنشأ آلياً بهجرة بيانات النظام؛ يكفي توجيهه لحساب السلف المباشر
+        $loanDedRule = SalaryRule::where('system_source', SalaryRuleSystemSource::LoanInstallment)->firstOrFail();
+        $this->assertEquals(DeductionStage::PostNet, $loanDedRule->deduction_stage);
+        $loanDedRule->update([
+            'account_id'          => $loansAssetAccount->id,
+            'account_mapping_key' => null,
         ]);
 
         $structure = SalaryStructure::create(['name' => 'هيكل السلف', 'is_active' => true]);
