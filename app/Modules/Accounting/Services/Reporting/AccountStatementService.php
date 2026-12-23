@@ -5,16 +5,36 @@ declare(strict_types=1);
 namespace App\Modules\Accounting\Services\Reporting;
 
 use App\Modules\Accounting\Models\Account;
+use App\Modules\Accounting\Models\JournalEntry;
 use App\Modules\Accounting\Models\JournalEntryDetail;
+use App\Modules\Accounting\Models\Voucher;
 use App\Modules\Accounting\Enums\AccountNature;
+use App\Modules\Accounting\Enums\EntrySource;
 use App\Modules\Accounting\Enums\EntryStatus;
 use App\Modules\Accounting\Enums\SubledgerType;
 use App\Modules\Accounting\Services\Subledger\PartyRegistry;
+use App\Modules\HR\Models\PayrollBatch;
+use App\Modules\Purchasing\Models\PurchaseBill;
+use App\Modules\Purchasing\Models\PurchaseReturn;
+use App\Modules\Sales\Models\SalesInvoice;
+use App\Modules\Sales\Models\SalesReturn;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Collection;
 use Illuminate\Validation\ValidationException;
 
 class AccountStatementService
 {
+    /**
+     * المستندات المرتبطة بالقيود عبر reference_type / reference_id: الفئة => [نوع المستند، عمود الرقم]
+     */
+    protected const REFERENCE_DOCUMENTS = [
+        SalesInvoice::class   => ['sales_invoice', 'invoice_number'],
+        SalesReturn::class    => ['sales_return', 'return_number'],
+        PurchaseBill::class   => ['purchase_bill', 'bill_number'],
+        PurchaseReturn::class => ['purchase_return', 'return_number'],
+        PayrollBatch::class   => ['payroll_batch', 'number'],
+    ];
+
     /**
      * استخراج كشف الحساب الشامل
      */
@@ -161,6 +181,9 @@ class AccountStatementService
         // 3. جلب حركات الفترة المحددة
         $transactions = $this->fetchPeriodTransactions($scope, $fromDate, $toDate, $includeDrafts, $withAccountColumn);
 
+        // المستند المصدري لكل قيد (فاتورة، سند، مرتجع، مسير...) لفتحه من الكشف
+        $documents = $this->resolveDocuments($transactions);
+
         // 4. معالجة الرصيد التراكمي (Running Balance) وتجهيز المخرجات
         $processedTransactions = [];
         $runningBalance = $openingBalance;
@@ -181,16 +204,24 @@ class AccountStatementService
                 $runningBalance += ($credit - $debit);
             }
 
+            $entryNumber = $tx->entry->entry_number
+                ?? ($tx->entry->status === EntryStatus::Posted
+                    ? 'POSTED-#' . $tx->entry->id
+                    : 'DRAFT-#' . $tx->entry->id);
+
             $row = [
                 'id'               => $tx->journal_entry_id,
                 'source_id'        => $tx->entry->source_id,
                 'date'             => $tx->entry->date->format('Y-m-d'),
-                'entry_number'     => $tx->entry->entry_number
-                  ?? ($tx->entry->status === EntryStatus::Posted
-                      ? 'POSTED-#' . $tx->entry->id
-                      : 'DRAFT-#' . $tx->entry->id),
+                'entry_number'     => $entryNumber,
                 'status'           => $tx->entry->status->value,
                 'source'           => $tx->entry->source->value,
+                // عند غياب مستند مصدري (قيد يدوي، افتتاحي، أو مستند محذوف) يكون المستند هو القيد نفسه
+                'document'         => $documents[$tx->journal_entry_id] ?? [
+                    'type'   => 'journal_entry',
+                    'id'     => $tx->journal_entry_id,
+                    'number' => (string) $entryNumber,
+                ],
                 'description'      => $tx->description ?? $tx->entry->description,
                 'opposite_account' => $this->getOppositeAccountName($tx->journal_entry_id, $tx->id),
                 'debit'            => $debit,
@@ -268,6 +299,89 @@ class AccountStatementService
             ->orderBy('journal_entries.date', 'asc')
             ->orderBy('journal_entries.id', 'asc') // ترتيب إضافي في حال وجود قيدين في نفس اليوم
             ->get();
+    }
+
+    /**
+     * تحديد المستند المصدري لكل قيد في الحركات بأرقامه، باستعلام واحد لكل نوع مستند (بدون N+1)
+     *
+     * @return array<int, array{type: string, id: int, number: string}> مفهرسة بمعرّف القيد
+     */
+    protected function resolveDocuments(Collection $transactions): array
+    {
+        $keys = [];
+        $idsByClass = [];
+
+        foreach ($transactions as $tx) {
+            $entry = $tx->entry;
+            if (!$entry || isset($keys[$entry->id])) {
+                continue;
+            }
+
+            $key = $this->documentKey($entry);
+            if ($key === null) {
+                continue;
+            }
+
+            $keys[$entry->id] = $key;
+            $idsByClass[$key['class']]['column'] = $key['column'];
+            $idsByClass[$key['class']]['ids'][] = $key['id'];
+        }
+
+        $numbers = [];
+        foreach ($idsByClass as $class => $group) {
+            $numbers[$class] = $class::query()
+                ->whereIn('id', array_unique($group['ids']))
+                ->pluck($group['column'], 'id')
+                ->all();
+        }
+
+        $documents = [];
+        foreach ($keys as $entryId => $key) {
+            $number = $numbers[$key['class']][$key['id']] ?? null;
+
+            // المستند غير موجود (محذوف): يُترك ليُعرض القيد نفسه
+            if ($number === null) {
+                continue;
+            }
+
+            $documents[$entryId] = [
+                'type'   => $key['type'],
+                'id'     => $key['id'],
+                'number' => (string) $number,
+            ];
+        }
+
+        return $documents;
+    }
+
+    /**
+     * مفتاح المستند المصدري للقيد: السندات عبر source_id، وبقية المستندات عبر reference_type / reference_id
+     *
+     * @return array{class: class-string, id: int, type: string, column: string}|null
+     */
+    protected function documentKey(JournalEntry $entry): ?array
+    {
+        if (in_array($entry->source, [EntrySource::Payment, EntrySource::Receipt], true) && $entry->source_id) {
+            return [
+                'class'  => Voucher::class,
+                'id'     => (int) $entry->source_id,
+                'type'   => $entry->source === EntrySource::Payment ? 'payment_voucher' : 'receipt_voucher',
+                'column' => 'number',
+            ];
+        }
+
+        if ($entry->reference_id && isset(self::REFERENCE_DOCUMENTS[$entry->reference_type])) {
+            [$type, $column] = self::REFERENCE_DOCUMENTS[$entry->reference_type];
+
+            return [
+                'class'  => $entry->reference_type,
+                'id'     => (int) $entry->reference_id,
+                'type'   => $type,
+                'column' => $column,
+            ];
+        }
+
+        return null;
     }
 
     protected function signedBalance(float $debit, float $credit, AccountNature $nature): float
