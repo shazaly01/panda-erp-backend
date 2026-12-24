@@ -22,3 +22,6 @@
 Homestead.json
 Homestead.yaml
 Thumbs.db
+
+# Generated automatically by Claude Code hooks
+project_tree_filtered.txt
