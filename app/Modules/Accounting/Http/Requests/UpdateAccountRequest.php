@@ -8,7 +8,9 @@ use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 use App\Modules\Accounting\Models\Account;
 use App\Modules\Accounting\Enums\AccountNature;
+use App\Modules\Accounting\Enums\IncomeStatementSection;
 use App\Modules\Accounting\Enums\SubledgerType;
+use Illuminate\Validation\Validator;
 
 class UpdateAccountRequest extends FormRequest
 {
@@ -38,8 +40,24 @@ class UpdateAccountRequest extends FormRequest
             'is_transactional' => ['boolean'],
             'requires_cost_center' => ['boolean'],
             'subledger_type' => ['nullable', Rule::enum(SubledgerType::class)],
+            'income_statement_section' => ['nullable', Rule::enum(IncomeStatementSection::class)],
             'is_active' => ['boolean'],
             'description' => ['nullable', 'string', 'max:255'],
         ];
+    }
+
+    /**
+     * قسم قائمة الدخل يجب أن يوافق نوع الحساب (الجديد إن أُرسل، وإلا الحالي)
+     */
+    public function withValidator(Validator $validator): void
+    {
+        $validator->after(function (Validator $validator): void {
+            $section = IncomeStatementSection::tryFrom((string) $this->input('income_statement_section'));
+            $type = $this->input('type', $this->route('account')->type?->value);
+
+            if ($section && $section->accountType()->value !== $type) {
+                $validator->errors()->add('income_statement_section', 'قسم قائمة الدخل لا يتوافق مع نوع الحساب.');
+            }
+        });
     }
 }

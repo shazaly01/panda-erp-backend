@@ -4,101 +4,105 @@ declare(strict_types=1);
 
 namespace App\Modules\Accounting\Services\Reporting;
 
-use App\Modules\Accounting\Models\Account;
-use App\Modules\Accounting\Enums\EntryStatus;
 use App\Modules\Accounting\Enums\AccountType;
-use Illuminate\Support\Facades\DB;
+use App\Modules\Accounting\Enums\IncomeStatementSection;
+use App\Modules\Accounting\Models\Account;
+use Illuminate\Support\Collection;
 
 class IncomeStatementService
 {
+    public function __construct(
+        protected AccountTreeAggregator $aggregator
+    ) {}
+
     /**
-     * استخراج قائمة الدخل (الأرباح والخسائر) لفترة محددة
+     * استخراج قائمة الدخل (الأرباح والخسائر) لفترة محددة، بأقسام متعددة المراحل:
+     * الإيرادات التشغيلية - تكلفة المبيعات = مجمل الربح، - المصروفات التشغيلية = الربح التشغيلي،
+     * + الإيرادات الأخرى - المصروفات الأخرى = صافي الربح
      */
     public function getIncomeStatement(string $fromDate, string $toDate, bool $includeDrafts = false): array
     {
-        $statuses = $includeDrafts
-            ? [EntryStatus::Posted->value, EntryStatus::Draft->value]
-            : [EntryStatus::Posted->value];
+        // 1. الحركات خلال الفترة فقط (لا يوجد رصيد افتتاحي في قائمة الدخل)
+        $lineTotals = $this->aggregator->lineTotals($includeDrafts, $toDate, $fromDate);
+        $accounts = $this->aggregator->accounts();
+        $ownAmounts = $this->aggregator->fromLineTotals($lineTotals);
+        $sectionsOf = $this->effectiveSections($accounts);
 
-        // 1. جلب الحركات (فقط خلال الفترة المحددة، لا يوجد رصيد افتتاحي في قائمة الدخل)
-        $balances = DB::table('journal_entry_details as jed')
-            ->join('journal_entries as je', 'je.id', '=', 'jed.journal_entry_id')
-            ->whereIn('je.status', $statuses)
-            ->whereBetween('je.date', [$fromDate, $toDate])
-            ->whereNull('je.deleted_at')
-            ->selectRaw('jed.account_id, SUM(jed.debit) as total_debit, SUM(jed.credit) as total_credit')
-            ->groupBy('jed.account_id')
-            ->get()
-            ->keyBy('account_id');
+        // 2. الإجماليات الكبرى من القيود المباشرة حسب نوع الحساب
+        $nodes = $this->aggregator->build($accounts, $ownAmounts);
+        $grandTotalRevenues = 0.0;
+        $grandTotalExpenses = 0.0;
 
-        // 2. جلب حسابات الإيرادات والمصروفات فقط، مرتبة شجرياً
-        $accounts = Account::whereIn('type', [AccountType::REVENUE->value, AccountType::EXPENSE->value])
-            ->defaultOrder()
-            ->get();
+        foreach ($nodes as $node) {
+            $type = $node['account']->type;
 
-        $revenuesData = [];
-        $expensesData = [];
+            if ($type === AccountType::REVENUE) {
+                $grandTotalRevenues += $node['own_credit'] - $node['own_debit'];
+            } elseif ($type === AccountType::EXPENSE) {
+                $grandTotalExpenses += $node['own_debit'] - $node['own_credit'];
+            }
+        }
 
-        $grandTotalRevenues = 0;
-        $grandTotalExpenses = 0;
-        $accountTotals = [];
+        // 3. الأقسام: شجرة مستقلة لكل قسم تضم حساباته فقط (مع آبائها)، ورصيدها باتجاه القسم
+        $sections = [];
+        $sectionTotals = [];
 
-        // 3. بناء الشجرة من الأسفل للأعلى لضمان التجميع
-        foreach ($accounts->reverse() as $account) {
-            $debit = 0;
-            $credit = 0;
+        foreach (IncomeStatementSection::ordered() as $section) {
+            $sectionNodes = $this->aggregator->build(
+                $accounts,
+                fn (Account $account): array => ($sectionsOf[$account->id] ?? null) === $section
+                    ? $ownAmounts($account)
+                    : [0.0, 0.0]
+            );
 
-            if ($account->is_transactional) {
-                // استخراج رصيد الحساب الفرعي
-                $balance = $balances->get($account->id);
-                $debit = $balance ? (float) $balance->total_debit : 0;
-                $credit = $balance ? (float) $balance->total_credit : 0;
+            $balanceOf = fn (array $node): float => $section->isRevenue()
+                ? $node['credit'] - $node['debit']
+                : $node['debit'] - $node['credit'];
 
-                // تجميع الإجماليات الكبرى من الحسابات الفرعية فقط لمنع التكرار
-                if ($account->type->value === AccountType::REVENUE->value) {
-                    $grandTotalRevenues += ($credit - $debit);
-                } else {
-                    $grandTotalExpenses += ($debit - $credit);
-                }
-            } else {
-                // إذا كان رئيسياً، يجمع أرصدة أبنائه
-                foreach ($account->children as $child) {
-                    $debit += $accountTotals[$child->id]['debit'] ?? 0;
-                    $credit += $accountTotals[$child->id]['credit'] ?? 0;
-                }
+            $total = 0.0;
+            foreach ($sectionNodes as $node) {
+                $total += $section->isRevenue()
+                    ? $node['own_credit'] - $node['own_debit']
+                    : $node['own_debit'] - $node['own_credit'];
             }
 
-            // حفظ المجموع للآباء
-            $accountTotals[$account->id] = [
-                'debit' => $debit,
-                'credit' => $credit,
+            $visible = $this->aggregator->withoutEmptyBranches(
+                $sectionNodes,
+                fn (array $node): bool => abs($balanceOf($node)) < 0.005
+            );
+
+            $sectionTotals[$section->value] = round($total, 4);
+            $sections[] = [
+                'key'        => $section->value,
+                'label'      => $section->label(),
+                'is_revenue' => $section->isRevenue(),
+                'total'      => round($total, 4),
+                'accounts'   => array_values(array_map(fn (array $node): array => $this->formatNode($node, $balanceOf($node)), $visible)),
             ];
+        }
 
-            // حساب الرصيد الصافي للظهور في التقرير
-            $netBalance = $account->type->value === AccountType::REVENUE->value
-                ? ($credit - $debit)
-                : ($debit - $credit);
+        $grossProfit = $sectionTotals[IncomeStatementSection::OperatingRevenue->value]
+            - $sectionTotals[IncomeStatementSection::CostOfSales->value];
+        $operatingProfit = $grossProfit - $sectionTotals[IncomeStatementSection::OperatingExpense->value];
 
-            // إخفاء الحسابات الصفرية
-            if ($debit == 0 && $credit == 0 && $netBalance == 0) {
+        // 4. القوائم الحالية (إيرادات / مصروفات حسب النوع) للتوافق الخلفي
+        $legacy = ['revenues' => [], 'expenses' => []];
+        foreach ($nodes as $node) {
+            $type = $node['account']->type;
+            if (!in_array($type, [AccountType::REVENUE, AccountType::EXPENSE], true)) {
                 continue;
             }
 
-            $node = [
-                'id'               => $account->id,
-                'parent_id'        => $account->parent_id,
-                'code'             => $account->code,
-                'name'             => $account->name,
-                'is_transactional' => $account->is_transactional,
-                'balance'          => $netBalance
-            ];
-
-            // فصل الإيرادات عن المصروفات
-            if ($account->type->value === AccountType::REVENUE->value) {
-                $revenuesData[] = $node;
-            } else {
-                $expensesData[] = $node;
+            // إخفاء الحسابات بلا حركة
+            if ($node['debit'] == 0 && $node['credit'] == 0) {
+                continue;
             }
+
+            $balance = $type === AccountType::REVENUE
+                ? $node['credit'] - $node['debit']
+                : $node['debit'] - $node['credit'];
+
+            $legacy[$type === AccountType::REVENUE ? 'revenues' : 'expenses'][] = $this->formatNode($node, $balance);
         }
 
         return [
@@ -107,13 +111,64 @@ class IncomeStatementService
                 'to_date'   => $toDate,
             ],
             'summary' => [
-                'total_revenues' => $grandTotalRevenues,
-                'total_expenses' => $grandTotalExpenses,
-                'net_profit'     => $grandTotalRevenues - $grandTotalExpenses, // النتيجة النهائية
+                'total_revenues'     => $grandTotalRevenues,
+                'total_expenses'     => $grandTotalExpenses,
+                'net_profit'         => $grandTotalRevenues - $grandTotalExpenses, // النتيجة النهائية
+                'operating_revenue'  => $sectionTotals[IncomeStatementSection::OperatingRevenue->value],
+                'cost_of_sales'      => $sectionTotals[IncomeStatementSection::CostOfSales->value],
+                'gross_profit'       => round($grossProfit, 4),
+                'operating_expenses' => $sectionTotals[IncomeStatementSection::OperatingExpense->value],
+                'operating_profit'   => round($operatingProfit, 4),
+                'other_revenue'      => $sectionTotals[IncomeStatementSection::OtherRevenue->value],
+                'other_expenses'     => $sectionTotals[IncomeStatementSection::OtherExpense->value],
             ],
-            // نعكس المصفوفة ليعود الترتيب الشجري الصحيح من الآباء للأبناء
-            'revenues' => array_reverse($revenuesData),
-            'expenses' => array_reverse($expensesData),
+            'sections' => $sections,
+            'revenues' => $legacy['revenues'],
+            'expenses' => $legacy['expenses'],
+        ];
+    }
+
+    /**
+     * القسم الفعلي لكل حساب إيراد/مصروف: قسمه المضبوط، وإلا قسم أقرب جد يوافق نوعه، وإلا القسم الافتراضي لنوعه
+     *
+     * @param Collection<int, Account> $accounts بالترتيب الشجري
+     * @return array<int, IncomeStatementSection> مفهرسة بمعرّف الحساب
+     */
+    protected function effectiveSections(Collection $accounts): array
+    {
+        $sections = [];
+
+        foreach ($accounts as $account) {
+            $fallback = IncomeStatementSection::fallbackFor($account->type);
+            if ($fallback === null) {
+                continue;
+            }
+
+            $own = $account->income_statement_section;
+            $inherited = $sections[$account->parent_id] ?? null;
+
+            $sections[$account->id] = match (true) {
+                $own instanceof IncomeStatementSection && $own->accountType() === $account->type => $own,
+                $inherited !== null && $inherited->accountType() === $account->type             => $inherited,
+                default                                                                           => $fallback,
+            };
+        }
+
+        return $sections;
+    }
+
+    protected function formatNode(array $node, float $balance): array
+    {
+        $account = $node['account'];
+
+        return [
+            'id'               => $account->id,
+            'parent_id'        => $account->parent_id,
+            'depth'            => $node['depth'],
+            'code'             => $account->code,
+            'name'             => $account->name,
+            'is_transactional' => $account->is_transactional,
+            'balance'          => $balance,
         ];
     }
 }

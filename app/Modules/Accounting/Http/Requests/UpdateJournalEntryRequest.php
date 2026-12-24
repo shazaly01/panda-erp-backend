@@ -7,6 +7,7 @@ namespace App\Modules\Accounting\Http\Requests;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Validator;
 use App\Modules\Accounting\Rules\PeriodIsOpenRule;
+use App\Modules\Accounting\Rules\PostableAccountRule;
 
 class UpdateJournalEntryRequest extends FormRequest
 {
@@ -25,7 +26,7 @@ class UpdateJournalEntryRequest extends FormRequest
 
             'details' => ['sometimes', 'required', 'array', 'min:2'],
             'details.*.id' => ['nullable', 'integer'], // ID السطر في حال التعديل
-            'details.*.account_id' => ['required_with:details', 'exists:accounts,id'],
+            'details.*.account_id' => ['required_with:details', 'exists:accounts,id', new PostableAccountRule()],
             'details.*.cost_center_id' => ['nullable', 'exists:cost_centers,id'],
             'details.*.debit' => ['required_with:details', 'numeric', 'min:0'],
             'details.*.credit' => ['required_with:details', 'numeric', 'min:0'],

@@ -6,6 +6,7 @@ namespace App\Modules\Accounting\Http\Requests;
 
 use App\Modules\Accounting\Enums\VoucherType;
 use App\Modules\Accounting\Rules\PeriodIsOpenRule;
+use App\Modules\Accounting\Rules\PostableAccountRule;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rules\Enum;
 use Illuminate\Validation\Validator;
@@ -40,7 +41,7 @@ class StoreVoucherRequest extends FormRequest
 
             // --- التفاصيل (السطور) ---
             'details' => ['required', 'array', 'min:1'],
-            'details.*.account_id' => ['required', 'exists:accounts,id'],
+            'details.*.account_id' => ['required', 'exists:accounts,id', new PostableAccountRule()],
             'details.*.cost_center_id' => ['nullable', 'exists:cost_centers,id'],
             'details.*.amount' => ['required', 'numeric', 'min:0.01'],
             'details.*.description' => ['nullable', 'string', 'max:255'],

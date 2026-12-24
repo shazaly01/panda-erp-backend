@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Accounting\Services;
 
 use App\Modules\Accounting\Models\Account;
+use App\Modules\Accounting\Models\AccountMapping;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Exception;
@@ -23,6 +24,7 @@ class AccountService
                 $parent = Account::find($data['parent_id']);
                 if ($parent) {
                     $level = $parent->level + 1;
+                    $this->convertParentToGroup($parent);
                 }
             }
 
@@ -45,10 +47,40 @@ class AccountService
                 // 🌟 تصحيح التناسق: إضافة حقل مركز التكلفة عند الإنشاء
                 'requires_cost_center' => $data['requires_cost_center'] ?? false,
                 'subledger_type'       => $data['subledger_type'] ?? null,
+                'income_statement_section' => ($data['income_statement_section'] ?? null) ?: null,
                 'is_active'            => $data['is_active'] ?? true,
                 'description'          => $data['description'] ?? null,
             ]);
         });
+    }
+
+    /**
+     * إضافة حساب فرعي تحت حساب حركي تجعله مجلّداً (حساب رئيسي) حتى لا تُسجَّل عليه مبالغ
+     * تختفي عن أرصدة أبنائه. يُرفض ذلك إن كان الحساب يحمل قيوداً أو يعتمد عليه النظام كحساب حركي.
+     */
+    protected function convertParentToGroup(Account $parent): void
+    {
+        if (!$parent->is_transactional) {
+            return;
+        }
+
+        $reason = match (true) {
+            $parent->details()->exists()
+                => 'عليه قيود مسجلة، أنشئ الحساب الفرعي تحت حساب رئيسي آخر أو انقل قيوده أولاً.',
+            $parent->boxes()->exists() || $parent->bankAccounts()->exists() || $parent->warehouses()->exists()
+                => 'مرتبط بخزينة أو حساب بنكي أو مستودع.',
+            AccountMapping::where('account_id', $parent->id)->whereNotIn('key', AccountMapping::GROUP_ACCOUNT_KEYS)->exists()
+                => 'مستخدم في التوجيه المحاسبي كحساب تُسجَّل عليه القيود الآلية.',
+            default => null,
+        };
+
+        if ($reason !== null) {
+            throw ValidationException::withMessages([
+                'parent_id' => ["لا يمكن إضافة حساب فرعي تحت الحساب ({$parent->code} - {$parent->name}) لأنه حساب حركي {$reason}"]
+            ]);
+        }
+
+        $parent->update(['is_transactional' => false]);
     }
 
     public function updateAccount(Account $account, array $data): Account
@@ -58,6 +90,13 @@ class AccountService
         if ($hasTransactions && isset($data['code']) && $data['code'] !== $account->code) {
              throw ValidationException::withMessages([
                 'code' => ['لا يمكن تغيير كود حساب عليه عمليات مالية مسجلة.']
+            ]);
+        }
+
+        // الحساب الذي يضم حسابات فرعية مجلّد ولا يصح أن يقبل قيوداً مباشرة
+        if (!empty($data['is_transactional']) && !$account->is_transactional && $account->children()->exists()) {
+            throw ValidationException::withMessages([
+                'is_transactional' => ['لا يمكن جعل هذا الحساب حركياً لأنه يضم حسابات فرعية؛ تُسجَّل القيود على الحسابات الفرعية.']
             ]);
         }
 
@@ -74,6 +113,10 @@ class AccountService
         $account->update([
             'name'                 => $data['name'],
             'subledger_type'       => $newSubledger,
+            // قسم قائمة الدخل تصنيف عرض فقط: يُعدّل بحرية حتى مع وجود حركات
+            'income_statement_section' => array_key_exists('income_statement_section', $data)
+                ? ($data['income_statement_section'] ?: null)
+                : $account->income_statement_section,
             'description'          => $data['description'] ?? $account->description,
             'is_active'            => $data['is_active'] ?? $account->is_active,
             'nature'               => $data['nature'] ?? $account->nature,

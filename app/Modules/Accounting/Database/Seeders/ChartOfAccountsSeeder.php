@@ -26,8 +26,8 @@ class ChartOfAccountsSeeder extends Seeder
 
             // 111. النقدية وما في حكمها
             ['code' => '111', 'name' => 'النقدية وما في حكمها', 'type' => 'asset', 'nature' => 'debit', 'is_transactional' => false, 'parent_code' => '11'],
-            ['code' => '11101', 'name' => 'النقدية بالصناديق (رئيسي)', 'type' => 'asset', 'nature' => 'debit', 'is_transactional' => true, 'parent_code' => '111'],
-            ['code' => '11102', 'name' => 'النقدية بالبنوك (رئيسي)', 'type' => 'asset', 'nature' => 'debit', 'is_transactional' => true, 'parent_code' => '111'],
+            ['code' => '11101', 'name' => 'النقدية بالصناديق (رئيسي)', 'type' => 'asset', 'nature' => 'debit', 'is_transactional' => false, 'parent_code' => '111'],
+            ['code' => '11102', 'name' => 'النقدية بالبنوك (رئيسي)', 'type' => 'asset', 'nature' => 'debit', 'is_transactional' => false, 'parent_code' => '111'],
             ['code' => '11103', 'name' => 'العهد النقدية', 'type' => 'asset', 'nature' => 'debit', 'is_transactional' => true, 'parent_code' => '111'],
             ['code' => '11104', 'name' => 'وسيط بوابات الدفع (Stripe/Visa)', 'type' => 'asset', 'nature' => 'debit', 'is_transactional' => true, 'parent_code' => '111'],
             ['code' => '11105', 'name' => 'تسويات نقدية نقاط البيع (POS)', 'type' => 'asset', 'nature' => 'debit', 'is_transactional' => true, 'parent_code' => '111'],
@@ -107,7 +107,7 @@ class ChartOfAccountsSeeder extends Seeder
             // ==========================================
             // 4. الإيرادات التشغيلية (Revenues) - طبيعتها: دائن (Credit)
             // ==========================================
-            ['code' => '4', 'name' => 'الإيرادات التشغيلية', 'type' => 'revenue', 'nature' => 'credit', 'is_transactional' => false, 'parent_code' => null],
+            ['code' => '4', 'name' => 'الإيرادات التشغيلية', 'type' => 'revenue', 'nature' => 'credit', 'is_transactional' => false, 'parent_code' => null, 'income_statement_section' => 'operating_revenue'],
             ['code' => '4101', 'name' => 'إيرادات المبيعات الرئيسية', 'type' => 'revenue', 'nature' => 'credit', 'is_transactional' => true, 'parent_code' => '4'],
             ['code' => '4102', 'name' => 'مردودات ومسموحات المبيعات', 'type' => 'revenue', 'nature' => 'debit', 'is_transactional' => true, 'parent_code' => '4'], // طبيعة عكسية
             ['code' => '4103', 'name' => 'الخصم المسموح به للعملاء', 'type' => 'revenue', 'nature' => 'debit', 'is_transactional' => true, 'parent_code' => '4'], // طبيعة عكسية
@@ -115,7 +115,7 @@ class ChartOfAccountsSeeder extends Seeder
             // ==========================================
             // 5. تكلفة المبيعات (COGS) - طبيعتها: مدين (Debit)
             // ==========================================
-            ['code' => '5', 'name' => 'تكلفة المبيعات', 'type' => 'expense', 'nature' => 'debit', 'is_transactional' => false, 'parent_code' => null],
+            ['code' => '5', 'name' => 'تكلفة المبيعات', 'type' => 'expense', 'nature' => 'debit', 'is_transactional' => false, 'parent_code' => null, 'income_statement_section' => 'cost_of_sales'],
             ['code' => '5101', 'name' => 'تكلفة البضاعة المباعة (COGS)', 'type' => 'expense', 'nature' => 'debit', 'is_transactional' => true, 'parent_code' => '5'],
             ['code' => '5102', 'name' => 'حساب المشتريات (للجرد الدوري)', 'type' => 'expense', 'nature' => 'debit', 'is_transactional' => true, 'parent_code' => '5'],
             ['code' => '5103', 'name' => 'مصروفات مقاولي الباطن', 'type' => 'expense', 'nature' => 'debit', 'is_transactional' => true, 'parent_code' => '5'],
@@ -125,7 +125,7 @@ class ChartOfAccountsSeeder extends Seeder
             // ==========================================
             // 6. المصروفات التشغيلية (Expenses) - طبيعتها: مدين (Debit)
             // ==========================================
-            ['code' => '6', 'name' => 'المصروفات التشغيلية', 'type' => 'expense', 'nature' => 'debit', 'is_transactional' => false, 'parent_code' => null],
+            ['code' => '6', 'name' => 'المصروفات التشغيلية', 'type' => 'expense', 'nature' => 'debit', 'is_transactional' => false, 'parent_code' => null, 'income_statement_section' => 'operating_expense'],
 
             // 61. المصروفات العمومية والإدارية (رواتب وإيجارات)
             ['code' => '61', 'name' => 'المصروفات العمومية والإدارية', 'type' => 'expense', 'nature' => 'debit', 'is_transactional' => false, 'parent_code' => '6'],
@@ -153,7 +153,7 @@ class ChartOfAccountsSeeder extends Seeder
             // ==========================================
             // 7. إيرادات أخرى / غير تشغيلية - طبيعتها: دائن (Credit)
             // ==========================================
-            ['code' => '7', 'name' => 'إيرادات وأرباح أخرى', 'type' => 'revenue', 'nature' => 'credit', 'is_transactional' => false, 'parent_code' => null],
+            ['code' => '7', 'name' => 'إيرادات وأرباح أخرى', 'type' => 'revenue', 'nature' => 'credit', 'is_transactional' => false, 'parent_code' => null, 'income_statement_section' => 'other_revenue'],
             ['code' => '7101', 'name' => 'أرباح فروق العملة (محققة)', 'type' => 'revenue', 'nature' => 'credit', 'is_transactional' => true, 'parent_code' => '7'],
             ['code' => '7102', 'name' => 'أرباح فروق العملة (غير محققة/إعادة تقييم)', 'type' => 'revenue', 'nature' => 'credit', 'is_transactional' => true, 'parent_code' => '7'],
             ['code' => '7103', 'name' => 'الخصم المكتسب من الموردين', 'type' => 'revenue', 'nature' => 'credit', 'is_transactional' => true, 'parent_code' => '7'],
@@ -164,7 +164,7 @@ class ChartOfAccountsSeeder extends Seeder
             // ==========================================
             // 8. مصروفات أخرى / غير تشغيلية - طبيعتها: مدين (Debit)
             // ==========================================
-            ['code' => '8', 'name' => 'مصروفات وخسائر أخرى', 'type' => 'expense', 'nature' => 'debit', 'is_transactional' => false, 'parent_code' => null],
+            ['code' => '8', 'name' => 'مصروفات وخسائر أخرى', 'type' => 'expense', 'nature' => 'debit', 'is_transactional' => false, 'parent_code' => null, 'income_statement_section' => 'other_expense'],
             ['code' => '8101', 'name' => 'خسائر فروق العملة (محققة)', 'type' => 'expense', 'nature' => 'debit', 'is_transactional' => true, 'parent_code' => '8'],
             ['code' => '8102', 'name' => 'خسائر فروق العملة (غير محققة/إعادة تقييم)', 'type' => 'expense', 'nature' => 'debit', 'is_transactional' => true, 'parent_code' => '8'],
             ['code' => '8103', 'name' => 'خسائر تسويات وجرد المخزون', 'type' => 'expense', 'nature' => 'debit', 'is_transactional' => true, 'parent_code' => '8'],
@@ -188,18 +188,22 @@ class ChartOfAccountsSeeder extends Seeder
                 $level = $parentLevel + 1;
             }
 
-            $account = Account::updateOrCreate(
-                ['code' => $data['code']],
-                [
-                    'name' => $data['name'],
-                    'type' => $data['type'],
-                    'nature' => $data['nature'],
-                    'parent_id' => $parentId,
-                    'level' => $level,
-                    'is_transactional' => $data['is_transactional'],
-                    'is_active' => true,
-                ]
-            );
+            $attributes = [
+                'name' => $data['name'],
+                'type' => $data['type'],
+                'nature' => $data['nature'],
+                'parent_id' => $parentId,
+                'level' => $level,
+                'is_transactional' => $data['is_transactional'],
+                'is_active' => true,
+            ];
+
+            // قسم قائمة الدخل يُضبط على الحسابات الجذرية فقط ويُورث للأبناء، فلا يُمس قسم ضبطه المستخدم على حساب آخر
+            if (array_key_exists('income_statement_section', $data)) {
+                $attributes['income_statement_section'] = $data['income_statement_section'];
+            }
+
+            $account = Account::updateOrCreate(['code' => $data['code']], $attributes);
 
             $insertedAccounts[$data['code']] = $account->id;
         }

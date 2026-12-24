@@ -27,6 +27,8 @@ class AccountResource extends JsonResource
             'requires_cost_center' => $this->requires_cost_center,
             'subledger_type' => $this->subledger_type?->value,
             'subledger_type_label' => $this->subledger_type?->label(),
+            'income_statement_section' => $this->income_statement_section?->value,
+            'income_statement_section_label' => $this->income_statement_section?->label(),
             'notes' => $this->notes,
             'parent_id' => $this->parent_id,
 

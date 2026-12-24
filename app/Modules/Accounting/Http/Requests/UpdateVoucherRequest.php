@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Accounting\Http\Requests;
 
 use App\Modules\Accounting\Rules\PeriodIsOpenRule;
+use App\Modules\Accounting\Rules\PostableAccountRule;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Validator;
 
@@ -33,7 +34,7 @@ class UpdateVoucherRequest extends FormRequest
             'amount' => ['required', 'numeric', 'min:0.01'],
 
             'details' => ['required', 'array', 'min:1'],
-            'details.*.account_id' => ['required', 'exists:accounts,id'],
+            'details.*.account_id' => ['required', 'exists:accounts,id', new PostableAccountRule()],
             'details.*.cost_center_id' => ['nullable', 'exists:cost_centers,id'],
             'details.*.amount' => ['required', 'numeric', 'min:0.01'],
             'details.*.description' => ['nullable', 'string', 'max:255'],

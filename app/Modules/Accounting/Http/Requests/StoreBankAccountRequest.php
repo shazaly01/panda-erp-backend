@@ -2,6 +2,7 @@
 
 namespace App\Modules\Accounting\Http\Requests;
 
+use App\Modules\Accounting\Rules\PostableAccountRule;
 use Illuminate\Foundation\Http\FormRequest;
 use App\Modules\Accounting\Models\BankAccount;
 
@@ -21,7 +22,7 @@ class StoreBankAccountRequest extends FormRequest
             'iban'           => ['nullable', 'string', 'max:50'],  // يفضل إضافة regex للتحقق من الآيبان مستقبلاً
             'currency_id'    => ['required', 'exists:currencies,id'],
             'branch_id'      => ['nullable', 'integer'],
-            'account_id'  => ['nullable', 'integer', 'exists:accounts,id'],
+            'account_id'  => ['nullable', 'integer', 'exists:accounts,id', new PostableAccountRule(requireActive: false)],
             'is_active'      => ['boolean'],
         ];
     }

@@ -4,117 +4,91 @@ declare(strict_types=1);
 
 namespace App\Modules\Accounting\Services\Reporting;
 
-use App\Modules\Accounting\Models\Account;
-use App\Modules\Accounting\Enums\EntryStatus;
 use App\Modules\Accounting\Enums\AccountType;
-use Illuminate\Support\Facades\DB;
+use App\Modules\Accounting\Models\Account;
+use App\Modules\Accounting\Models\FiscalYear;
 
 class BalanceSheetService
 {
+    /**
+     * أنواع الحسابات الظاهرة في الميزانية
+     */
+    protected const BALANCE_SHEET_TYPES = [
+        AccountType::ASSET,
+        AccountType::LIABILITY,
+        AccountType::EQUITY,
+    ];
+
+    public function __construct(
+        protected AccountTreeAggregator $aggregator
+    ) {}
+
     /**
      * استخراج الميزانية العمومية (المركز المالي) حتى تاريخ محدد
      */
     public function getBalanceSheet(string $asOfDate, bool $includeDrafts = false): array
     {
-        $statuses = $includeDrafts
-            ? [EntryStatus::Posted->value, EntryStatus::Draft->value]
-            : [EntryStatus::Posted->value];
+        // 1. الأرصدة التراكمية حتى تاريخ الميزانية، مجمّعة على الشجرة (الحساب = قيوده + أبناؤه)
+        $lineTotals = $this->aggregator->lineTotals($includeDrafts, $asOfDate);
+        $nodes = $this->aggregator->build($this->aggregator->accounts(), $this->aggregator->fromLineTotals($lineTotals));
 
-        // 1. جلب الأرصدة التراكمية لكل الحسابات حتى تاريخ الميزانية (التاريخ المعطى)
-        $balances = DB::table('journal_entry_details as jed')
-            ->join('journal_entries as je', 'je.id', '=', 'jed.journal_entry_id')
-            ->whereIn('je.status', $statuses)
-            ->where('je.date', '<=', $asOfDate) // تراكمي منذ بداية العمل
-            ->whereNull('je.deleted_at')
-            ->selectRaw('jed.account_id, SUM(jed.debit) as total_debit, SUM(jed.credit) as total_credit')
-            ->groupBy('jed.account_id')
-            ->get()
-            ->keyBy('account_id');
+        // 2. الإجماليات من القيود المباشرة لكل حساب حسب نوعه
+        $totals = [
+            AccountType::ASSET->value     => 0.0,
+            AccountType::LIABILITY->value => 0.0,
+            AccountType::EQUITY->value    => 0.0,
+        ];
+        $netProfit = 0.0; // صافي الربح التراكمي من الإيرادات والمصروفات حتى التاريخ
 
-        // 2. جلب شجرة الحسابات بالكامل
-        $accounts = Account::defaultOrder()->get();
+        foreach ($nodes as $node) {
+            $type = $node['account']->type;
+            $ownBalance = $this->signedBalance($type, $node['own_debit'], $node['own_credit']);
 
-        $assetsData = [];
-        $liabilitiesData = [];
-        $equityData = [];
-
-        $totalAssets = 0;
-        $totalLiabilities = 0;
-        $totalEquity = 0;
-        $netProfit = 0; // لجمع صافي الربح من الإيرادات والمصروفات
-
-        $accountTotals = [];
-
-        // 3. بناء الشجرة من الأسفل للأعلى
-        foreach ($accounts->reverse() as $account) {
-            $debit = 0;
-            $credit = 0;
-
-            if ($account->is_transactional) {
-                // جلب رصيد الحساب الفرعي
-                $balance = $balances->get($account->id);
-                $debit = $balance ? (float) $balance->total_debit : 0;
-                $credit = $balance ? (float) $balance->total_credit : 0;
-
-                // التجميع حسب نوع الحساب
-                if ($account->type->value === AccountType::ASSET->value) {
-                    $totalAssets += ($debit - $credit); // الأصول مدينة
-                } elseif ($account->type->value === AccountType::LIABILITY->value) {
-                    $totalLiabilities += ($credit - $debit); // الخصوم دائنة
-                } elseif ($account->type->value === AccountType::EQUITY->value) {
-                    $totalEquity += ($credit - $debit); // حقوق الملكية دائنة
-                } elseif ($account->type->value === AccountType::REVENUE->value) {
-                    $netProfit += ($credit - $debit); // الإيرادات دائنة (تزيد الربح)
-                } elseif ($account->type->value === AccountType::EXPENSE->value) {
-                    $netProfit -= ($debit - $credit); // المصروفات مدينة (تنقص الربح)
-                }
-            } else {
-                // تجميع أرصدة الأبناء للآباء
-                foreach ($account->children as $child) {
-                    $debit += $accountTotals[$child->id]['debit'] ?? 0;
-                    $credit += $accountTotals[$child->id]['credit'] ?? 0;
-                }
-            }
-
-            // حفظ المجموع
-            $accountTotals[$account->id] = [
-                'debit' => $debit,
-                'credit' => $credit,
-            ];
-
-            // حساب الرصيد الصافي للعرض
-            if (in_array($account->type->value, [AccountType::LIABILITY->value, AccountType::EQUITY->value, AccountType::REVENUE->value])) {
-                $netBalance = $credit - $debit;
-            } else {
-                $netBalance = $debit - $credit;
-            }
-
-            // إضافة الأصول والخصوم وحقوق الملكية فقط للمصفوفات المخصصة للعرض
-            if (in_array($account->type->value, [AccountType::ASSET->value, AccountType::LIABILITY->value, AccountType::EQUITY->value])) {
-                if ($debit == 0 && $credit == 0 && $netBalance == 0) {
-                    continue; // إخفاء الحسابات الصفرية
-                }
-
-                $node = [
-                    'id'               => $account->id,
-                    'parent_id'        => $account->parent_id,
-                    'code'             => $account->code,
-                    'name'             => $account->name,
-                    'is_transactional' => $account->is_transactional,
-                    'balance'          => $netBalance
-                ];
-
-                if ($account->type->value === AccountType::ASSET->value) {
-                    $assetsData[] = $node;
-                } elseif ($account->type->value === AccountType::LIABILITY->value) {
-                    $liabilitiesData[] = $node;
-                } elseif ($account->type->value === AccountType::EQUITY->value) {
-                    $equityData[] = $node;
-                }
+            if (isset($totals[$type->value])) {
+                $totals[$type->value] += $ownBalance;
+            } elseif ($type === AccountType::REVENUE) {
+                $netProfit += $ownBalance;
+            } elseif ($type === AccountType::EXPENSE) {
+                $netProfit -= $ownBalance;
             }
         }
 
-        // 4. الحسابات الختامية للميزانية
+        // 3. فصل ربح السنة المالية الحالية عن أرباح السنوات السابقة غير المرحّلة
+        $fiscalYear = $this->fiscalYearOf($asOfDate);
+        $currentYearStart = $fiscalYear?->start_date?->toDateString() ?? substr($asOfDate, 0, 4) . '-01-01';
+        $currentYearProfit = $this->profitBetween($includeDrafts, $currentYearStart, $asOfDate);
+
+        // 4. أسطر العرض: حسابات الميزانية ذات الرصيد مع آبائها (إخفاء الأرصدة الصفرية والفروع الفارغة)
+        $visible = $this->aggregator->withoutEmptyBranches(
+            $nodes,
+            fn (array $node): bool => !in_array($node['account']->type, self::BALANCE_SHEET_TYPES, true)
+                || abs($this->nodeBalance($node)) < 0.005
+        );
+
+        $sections = [
+            AccountType::ASSET->value     => [],
+            AccountType::LIABILITY->value => [],
+            AccountType::EQUITY->value    => [],
+        ];
+
+        foreach ($visible as $node) {
+            $account = $node['account'];
+
+            $sections[$account->type->value][] = [
+                'id'               => $account->id,
+                'parent_id'        => $account->parent_id,
+                'depth'            => $node['depth'],
+                'code'             => $account->code,
+                'name'             => $account->name,
+                'is_transactional' => $account->is_transactional,
+                'balance'          => $this->nodeBalance($node),
+            ];
+        }
+
+        // 5. الحسابات الختامية للميزانية
+        $totalAssets = $totals[AccountType::ASSET->value];
+        $totalLiabilities = $totals[AccountType::LIABILITY->value];
+        $totalEquity = $totals[AccountType::EQUITY->value];
         $totalEquityWithProfit = $totalEquity + $netProfit;
         $totalLiabilitiesAndEquity = $totalLiabilities + $totalEquityWithProfit;
 
@@ -124,15 +98,71 @@ class BalanceSheetService
                 'total_assets'                 => $totalAssets,
                 'total_liabilities'            => $totalLiabilities,
                 'total_equity'                 => $totalEquity,
-                'net_profit'                   => $netProfit, // سيتم عرضه كبند مستقل تحت حقوق الملكية في الواجهة
+                'net_profit'                   => $netProfit, // = أرباح سنوات سابقة غير مرحّلة + ربح السنة الحالية
+                'prior_years_profit'           => round($netProfit - $currentYearProfit, 4),
+                'current_year_profit'          => $currentYearProfit,
+                'current_year_start'           => $currentYearStart,
+                'fiscal_year_name'             => $fiscalYear?->name,
                 'total_equity_with_profit'     => $totalEquityWithProfit,
                 'total_liabilities_and_equity' => $totalLiabilitiesAndEquity,
                 'is_balanced'                  => round($totalAssets, 2) === round($totalLiabilitiesAndEquity, 2), // التأكد من توازن الميزانية
             ],
-            // عكس المصفوفات لتعود للترتيب الطبيعي
-            'assets'      => array_reverse($assetsData),
-            'liabilities' => array_reverse($liabilitiesData),
-            'equity'      => array_reverse($equityData),
+            'assets'      => $sections[AccountType::ASSET->value],
+            'liabilities' => $sections[AccountType::LIABILITY->value],
+            'equity'      => $sections[AccountType::EQUITY->value],
         ];
+    }
+
+    /**
+     * السنة المالية التي يقع فيها التاريخ
+     */
+    protected function fiscalYearOf(string $date): ?FiscalYear
+    {
+        return FiscalYear::whereDate('start_date', '<=', $date)
+            ->whereDate('end_date', '>=', $date)
+            ->orderByDesc('start_date')
+            ->first();
+    }
+
+    /**
+     * صافي الربح (الإيرادات - المصروفات) من القيود المباشرة خلال فترة
+     */
+    protected function profitBetween(bool $includeDrafts, string $fromDate, string $toDate): float
+    {
+        $lineTotals = $this->aggregator->lineTotals($includeDrafts, $toDate, $fromDate);
+        if ($lineTotals->isEmpty()) {
+            return 0.0;
+        }
+
+        $profit = 0.0;
+        $accounts = Account::whereIn('id', $lineTotals->keys())
+            ->whereIn('type', [AccountType::REVENUE->value, AccountType::EXPENSE->value])
+            ->get(['id', 'type']);
+
+        foreach ($accounts as $account) {
+            $line = $lineTotals->get($account->id);
+            $balance = $this->signedBalance($account->type, (float) $line->total_debit, (float) $line->total_credit);
+            $profit += $account->type === AccountType::REVENUE ? $balance : -$balance;
+        }
+
+        return round($profit, 4);
+    }
+
+    /**
+     * رصيد العقدة التراكمي حسب نوع حسابها
+     */
+    protected function nodeBalance(array $node): float
+    {
+        return $this->signedBalance($node['account']->type, $node['debit'], $node['credit']);
+    }
+
+    /**
+     * الرصيد الصافي حسب نوع الحساب: الخصوم وحقوق الملكية والإيرادات دائنة، والأصول والمصروفات مدينة
+     */
+    protected function signedBalance(AccountType $type, float $debit, float $credit): float
+    {
+        return in_array($type, [AccountType::LIABILITY, AccountType::EQUITY, AccountType::REVENUE], true)
+            ? $credit - $debit
+            : $debit - $credit;
     }
 }

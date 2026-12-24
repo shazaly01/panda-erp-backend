@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Accounting\Http\Requests;
 
 use App\Modules\Accounting\Models\Account;
+use App\Modules\Accounting\Models\AccountMapping;
 use Illuminate\Foundation\Http\FormRequest;
 
 class UpdateAccountMappingRequest extends FormRequest
@@ -22,11 +23,15 @@ class UpdateAccountMappingRequest extends FormRequest
                 'required',
                 'integer',
                 'exists:accounts,id',
-                // قاعدة مخصصة لمنع اختيار الحسابات الرئيسية
+                // مفاتيح المجلّدات تُربط بحساب رئيسي، وباقي المفاتيح بحساب حركي
                 function ($attribute, $value, $fail): void {
                     $account = Account::find($value);
-                    if ($account && !$account->is_transactional) {
-                        $fail('لا يمكن التوجيه لحساب رئيسي، الرجاء اختيار حساب فرعي يقبل الحركات.');
+                    $mapping = AccountMapping::find($this->route('id'));
+                    $message = $account && $mapping
+                        ? AccountMapping::accountMismatchMessage($mapping->key, $account)
+                        : null;
+                    if ($message) {
+                        $fail($message);
                     }
                 },
             ],

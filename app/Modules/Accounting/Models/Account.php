@@ -14,6 +14,7 @@ use App\Modules\Accounting\Enums\AccountNature;
 use App\Modules\Accounting\Database\Factories\AccountFactory;
 use App\Modules\Accounting\Enums\AccountType;
 use App\Modules\Accounting\Enums\EntryStatus;
+use App\Modules\Accounting\Enums\IncomeStatementSection;
 use App\Modules\Accounting\Enums\SubledgerType;
 use App\Modules\Inventory\Models\Warehouse;
 
@@ -32,6 +33,7 @@ class Account extends Model
         'is_transactional',      // هل يقبل قيود؟ (ليس حساب رئيسي)
         'requires_cost_center',
         'subledger_type',        // دور الحساب الرئيسي في الدفتر المساعد (عملاء/موردين/سلف)
+        'income_statement_section', // قسم الحساب في قائمة الدخل (يُورث للأبناء)
         'is_active',
         'description'            // تم توحيد الاسم مع Service و DTO
     ];
@@ -42,6 +44,7 @@ class Account extends Model
         'is_transactional' => 'boolean',
         'requires_cost_center' => 'boolean',
         'subledger_type' => SubledgerType::class,
+        'income_statement_section' => IncomeStatementSection::class,
         'is_active' => 'boolean',
     ];
 

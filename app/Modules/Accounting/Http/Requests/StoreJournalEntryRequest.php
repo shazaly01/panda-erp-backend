@@ -9,6 +9,7 @@ use Illuminate\Validation\Validator;
 use App\Modules\Accounting\Models\JournalEntry;
 use App\Modules\Accounting\Models\Account;
 use App\Modules\Accounting\Rules\PeriodIsOpenRule;
+use App\Modules\Accounting\Rules\PostableAccountRule;
 
 class StoreJournalEntryRequest extends FormRequest
 {
@@ -27,7 +28,7 @@ class StoreJournalEntryRequest extends FormRequest
             // التحقق من التفاصيل (يجب أن يكون هناك طرفين على الأقل)
             'details' => ['required', 'array', 'min:2'],
 
-            'details.*.account_id' => ['required', 'exists:accounts,id'],
+            'details.*.account_id' => ['required', 'exists:accounts,id', new PostableAccountRule()],
             'details.*.cost_center_id' => ['nullable', 'exists:cost_centers,id'],
 
             // التحقق من أن القيم رقمية ولا تقل عن صفر

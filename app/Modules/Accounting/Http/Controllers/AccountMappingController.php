@@ -15,6 +15,7 @@ use App\Modules\Accounting\Services\AccountMappingService;
 use App\Modules\HR\Models\SalaryRule;
 use Exception;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 
 class AccountMappingController extends Controller
@@ -172,10 +173,11 @@ class AccountMappingController extends Controller
 
     /**
      * جلب الحسابات المرشحة للربط وتغذية الواجهة الأمامية بها
+     * الافتراضي: الحسابات الحركية. مع ?group=1: الحسابات الرئيسية لمفاتيح المجلّدات (مثل مجلّد الخزائن والبنوك)
      */
-    public function candidates(): JsonResponse
+    public function candidates(Request $request): JsonResponse
     {
-        $accounts = Account::where('is_transactional', true)
+        $accounts = Account::where('is_transactional', !$request->boolean('group'))
             ->where('is_active', true)
             ->orderBy('code')
             ->get();
