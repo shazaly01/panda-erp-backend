@@ -150,7 +150,10 @@ class SalesReturnService
                 'partner_id' => $data['partner_id'],
                 'branch_id' => $branchId,
                 'warehouse_id' => $data['warehouse_id'],
-                'cost_center_id' => $data['cost_center_id'] ?? null,
+                'cost_center_id' => $this->resolveCostCenterId(
+                    $data['cost_center_id'] ?? null,
+                    ! empty($data['sales_invoice_id']) ? (int) $data['sales_invoice_id'] : null
+                ),
                 'currency_id' => $data['currency_id'] ?? null,
                 'exchange_rate' => $data['exchange_rate'] ?? 1.0000,
                 'status' => 'draft',
@@ -192,6 +195,25 @@ class SalesReturnService
         });
     }
 
+    /**
+     * مركز تكلفة المرتجع: المختار صراحةً، وإلا مركز الفاتورة الأصلية،
+     * ليُخصم الإيراد المرتجع من نفس المركز الذي سُجّل عليه البيع
+     */
+    protected function resolveCostCenterId(int|string|null $costCenterId, ?int $salesInvoiceId): ?int
+    {
+        if (! empty($costCenterId)) {
+            return (int) $costCenterId;
+        }
+
+        if ($salesInvoiceId === null) {
+            return null;
+        }
+
+        $invoiceCostCenterId = SalesInvoice::whereKey($salesInvoiceId)->value('cost_center_id');
+
+        return $invoiceCostCenterId !== null ? (int) $invoiceCostCenterId : null;
+    }
+
     public function update(SalesReturn $salesReturn, array $data, int $userId): SalesReturn
     {
         if ($salesReturn->status !== 'draft' || $salesReturn->posting_status === 'posted') {
@@ -231,7 +253,10 @@ class SalesReturnService
                 'partner_id' => $data['partner_id'] ?? $salesReturn->partner_id,
                 'branch_id' => array_key_exists('branch_id', $data) ? $data['branch_id'] : $salesReturn->branch_id,
                 'warehouse_id' => $data['warehouse_id'] ?? $salesReturn->warehouse_id,
-                'cost_center_id' => array_key_exists('cost_center_id', $data) ? $data['cost_center_id'] : $salesReturn->cost_center_id,
+                'cost_center_id' => $this->resolveCostCenterId(
+                    array_key_exists('cost_center_id', $data) ? $data['cost_center_id'] : $salesReturn->cost_center_id,
+                    $salesInvoiceId
+                ),
                 'currency_id' => array_key_exists('currency_id', $data) ? $data['currency_id'] : $salesReturn->currency_id,
                 'exchange_rate' => $data['exchange_rate'] ?? $salesReturn->exchange_rate,
                 'subtotal' => $calculatedData['subtotal'],

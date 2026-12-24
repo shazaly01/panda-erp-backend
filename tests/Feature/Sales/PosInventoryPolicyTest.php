@@ -9,6 +9,7 @@ use App\Modules\Accounting\Enums\AccountType;
 use App\Modules\Accounting\Enums\FiscalYearStatus;
 use App\Modules\Accounting\Models\Account;
 use App\Modules\Accounting\Models\AccountMapping;
+use App\Modules\Accounting\Models\CostCenter;
 use App\Modules\Accounting\Models\Currency;
 use App\Modules\Accounting\Models\FiscalYear;
 use App\Modules\Accounting\Models\JournalEntry;
@@ -31,6 +32,7 @@ use App\Modules\Sales\Models\SalesInvoice;
 use App\Modules\Sales\Models\SalesReturn;
 use App\Modules\Sales\Services\SalesInvoiceService;
 use App\Modules\Sales\Services\SalesReturnService;
+use Illuminate\Validation\ValidationException;
 use PHPUnit\Framework\Attributes\Test;
 use RuntimeException;
 use Tests\ApiTestCase;
@@ -268,6 +270,128 @@ class PosInventoryPolicyTest extends ApiTestCase
 
         $this->assertFalse($entry->details->contains('account_id', $this->cogsAccount->id));
         $this->assertFalse($entry->details->contains('account_id', $this->inventoryAssetAccount->id));
+    }
+
+    #[Test]
+    public function sales_return_inherits_the_invoice_cost_center_on_its_income_statement_lines(): void
+    {
+        [$terminal, $shift] = $this->makeTerminalAndShift(PosTerminal::STOCK_MODE_STRICT);
+        $branch = CostCenter::create(['code' => 'KRT', 'name' => 'فرع الخرطوم', 'is_active' => true]);
+        $terminal->update(['cost_center_id' => $branch->id]);
+
+        [$dish, $dishUnit] = $this->createProductWithUnit(
+            'طبق فول مدمس',
+            Product::TYPE_COMPOSITE,
+            Product::POLICY_NO_STOCK_DEDUCTION,
+            15.0,
+            $this->pieceUnit
+        );
+
+        $invoice = $this->salesInvoiceService->create([
+            'partner_id' => $this->customer->id,
+            'warehouse_id' => $this->hallWarehouse->id,
+            'shift_id' => $shift->id,
+            'currency_id' => $this->currency->id,
+            'auto_post' => true,
+            'items' => [
+                ['product_id' => $dish->id, 'unit_id' => $this->pieceUnit->id, 'quantity' => 2, 'unit_price' => 50],
+            ],
+        ], $this->adminUser->id);
+
+        $this->assertSame($branch->id, (int) $invoice->cost_center_id);
+
+        // المرتجع بلا مركز صريح يرث مركز فاتورته
+        $return = $this->salesReturnService->create([
+            'sales_invoice_id' => $invoice->id,
+            'partner_id' => $this->customer->id,
+            'warehouse_id' => $this->hallWarehouse->id,
+            'shift_id' => $shift->id,
+            'currency_id' => $this->currency->id,
+            'items' => [
+                [
+                    'sales_invoice_item_id' => $invoice->items->first()->id,
+                    'product_id' => $dish->id,
+                    'unit_id' => $this->pieceUnit->id,
+                    'quantity' => 1,
+                    'unit_price' => 50,
+                    'item_condition' => 'good',
+                ],
+            ],
+        ], $this->adminUser->id);
+
+        $this->assertSame($branch->id, (int) $return->cost_center_id);
+
+        $return = $this->salesReturnService->confirm($return, $this->adminUser->id);
+        $return = $this->salesReturnService->post($return, $this->adminUser->id);
+
+        $details = JournalEntry::with('details.account')
+            ->where('reference_type', SalesReturn::class)
+            ->where('reference_id', $return->id)
+            ->firstOrFail()
+            ->details;
+
+        $profitLossLines = $details->filter(
+            fn ($detail) => in_array($detail->account->type, [AccountType::REVENUE, AccountType::EXPENSE], true)
+        );
+
+        $this->assertNotEmpty($profitLossLines);
+        foreach ($profitLossLines as $detail) {
+            $this->assertSame($branch->id, (int) $detail->cost_center_id);
+        }
+    }
+
+    #[Test]
+    public function terminal_cost_center_is_enforced_on_create_and_update_while_manual_invoices_keep_the_chosen_center(): void
+    {
+        [$terminal, $shift] = $this->makeTerminalAndShift(PosTerminal::STOCK_MODE_STRICT);
+        $khartoum = CostCenter::create(['code' => 'KRT', 'name' => 'فرع الخرطوم', 'is_active' => true]);
+        $portSudan = CostCenter::create(['code' => 'PSD', 'name' => 'فرع بورتسودان', 'is_active' => true]);
+        $terminal->update(['cost_center_id' => $khartoum->id]);
+
+        [$dish] = $this->createProductWithUnit(
+            'طبق فول مدمس',
+            Product::TYPE_COMPOSITE,
+            Product::POLICY_NO_STOCK_DEDUCTION,
+            15.0,
+            $this->pieceUnit
+        );
+
+        $payload = fn (array $extra = []): array => [
+            'partner_id' => $this->customer->id,
+            'warehouse_id' => $this->hallWarehouse->id,
+            'currency_id' => $this->currency->id,
+            'items' => [
+                ['product_id' => $dish->id, 'unit_id' => $this->pieceUnit->id, 'quantity' => 1, 'unit_price' => 50],
+            ],
+            ...$extra,
+        ];
+
+        // 1. على وردية نقطة البيع: مركز النقطة يُفرض تلقائياً
+        $invoice = $this->salesInvoiceService->create($payload(['shift_id' => $shift->id]), $this->adminUser->id);
+        $this->assertSame($khartoum->id, (int) $invoice->cost_center_id);
+
+        // 2. اختيار مركز مخالف لمركز النقطة يُرفض صراحةً (لا يُستبدل بصمت)
+        try {
+            $this->salesInvoiceService->create(
+                $payload(['shift_id' => $shift->id, 'cost_center_id' => $portSudan->id]),
+                $this->adminUser->id
+            );
+            $this->fail('كان يجب رفض مركز مخالف لمركز نقطة البيع.');
+        } catch (ValidationException $e) {
+            $this->assertArrayHasKey('cost_center_id', $e->errors());
+            $this->assertStringContainsString('KRT - فرع الخرطوم', $e->errors()['cost_center_id'][0]);
+        }
+
+        // 3. فاتورة يدوية بلا نقطة بيع: المركز المختار يُحترم
+        $manual = $this->salesInvoiceService->create($payload(['cost_center_id' => $portSudan->id]), $this->adminUser->id);
+        $this->assertSame($portSudan->id, (int) $manual->cost_center_id);
+
+        // 4. التعديل: إعادة إرسال المركز المحفوظ مقبولة، وتغييره لمركز آخر يُرفض بنفس قاعدة الإنشاء
+        $invoice = $this->salesInvoiceService->update($invoice, ['cost_center_id' => $khartoum->id], $this->adminUser->id);
+        $this->assertSame($khartoum->id, (int) $invoice->cost_center_id);
+
+        $this->expectException(ValidationException::class);
+        $this->salesInvoiceService->update($invoice, ['cost_center_id' => $portSudan->id], $this->adminUser->id);
     }
 
     #[Test]

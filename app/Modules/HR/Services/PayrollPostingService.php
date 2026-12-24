@@ -6,6 +6,7 @@ namespace App\Modules\HR\Services;
 
 use App\Modules\Accounting\DTO\JournalEntryDetailDto;
 use App\Modules\Accounting\DTO\JournalEntryDto;
+use App\Modules\Accounting\Enums\AccountType;
 use App\Modules\Accounting\Enums\EntrySource;
 use App\Modules\Accounting\Enums\EntryStatus;
 use App\Modules\Accounting\Enums\SubledgerType;
@@ -16,6 +17,7 @@ use App\Modules\Accounting\Models\Box;
 use App\Modules\Accounting\Models\JournalEntry;
 use App\Modules\Accounting\Models\Voucher;
 use App\Modules\Accounting\Services\AccountMappingService;
+use App\Modules\Accounting\Services\CostCenterRequirementService;
 use App\Modules\Accounting\Services\JournalEntryService;
 use App\Modules\Core\Services\SequenceService;
 use App\Modules\HR\Enums\DisbursementMode;
@@ -23,6 +25,7 @@ use App\Modules\HR\Enums\EmployeeStatus;
 use App\Modules\HR\Enums\PaymentMethod;
 use App\Modules\HR\Enums\PayrollRunType;
 use App\Modules\HR\Enums\SalaryRuleCategory;
+use App\Modules\HR\Models\Department;
 use App\Modules\HR\Models\Employee;
 use App\Modules\HR\Models\Loan;
 use App\Modules\HR\Models\LoanInstallment;
@@ -43,7 +46,8 @@ class PayrollPostingService
         protected ScheduleResolutionService $scheduleResolutionService,
         protected AccountMappingService $accountMappingService,
         protected JournalEntryService $journalEntryService,
-        protected SequenceService $sequenceService
+        protected SequenceService $sequenceService,
+        protected CostCenterRequirementService $costCenterRequirement
     ) {}
 
     /**
@@ -171,6 +175,13 @@ class PayrollPostingService
                 ->pluck('id')
                 ->flip()
                 ->all();
+            // حسابات قائمة الدخل (إيرادات/مصروفات) والحسابات المُلزِمة بمركز تكلفة: وحدها تحمل مركز تكلفة الموظف،
+            // بما فيها الاستقطاعات المقيدة عليها
+            $costCenterAccounts = Account::whereIn('type', [AccountType::REVENUE->value, AccountType::EXPENSE->value])
+                ->pluck('id')
+                ->flip()
+                ->all() + $this->costCenterRequirement->requiredAccountIds();
+            $departmentCostCenters = $this->departmentCostCenters();
             $computedPayslips = [];
             $totalBatchNet = 0.0;
             $totalBatchArrears = 0.0;
@@ -226,7 +237,9 @@ class PayrollPostingService
                     throw new Exception("الموظف ({$employee->full_name}) لا يملك عقداً نشطاً متوافقاً مع مجموعة دفع وتواريخ الفترة ({$lockedPeriod->name}).");
                 }
 
-                $costCenterId = $employee->department?->cost_center_id;
+                $costCenterId = $employee->department_id !== null
+                    ? ($departmentCostCenters[(int) $employee->department_id] ?? null)
+                    : null;
 
                 // احتساب قسيمة راتب الموظف
                 $payslipData = $this->payrollService->previewPayslip($employee, $lockedPeriod, $runType);
@@ -273,17 +286,22 @@ class PayrollPostingService
                     $accountId = $this->resolveRuleAccountId($rule, isCredit: false);
 
                     // الحسابات ذات الدفتر المساعد للموظفين (مثل سلف وعهد الموظفين) تُسجَّل لكل موظف على حدة
-                    // حتى ينخفض رصيد سلفة الموظف نفسه بقيمة القسط المستقطع، وبقية الحسابات تُجمَّع كالمعتاد
+                    // حتى ينخفض رصيد سلفة الموظف نفسه بقيمة القسط المستقطع، وبقية الحسابات تُجمَّع كالمعتاد.
+                    // مركز التكلفة يُطبَّق على حسابات قائمة الدخل في الطرفين (مثل خصم الإجازات من الرواتب، وإيراد الجزاءات)
                     if ($line['category'] === SalaryRuleCategory::Allowance->value) {
-                        $this->accumulatePayrollLine($groupedDebits, $accountId, $costCenterId, $amount, $employee, $employeeLedgerAccounts);
+                        $this->ensureEmployeeCostCenter($employee, $costCenterId, $accountId);
+                        $this->accumulatePayrollLine($groupedDebits, $accountId, $costCenterId, $amount, $employee, $employeeLedgerAccounts, $costCenterAccounts);
                     } elseif ($line['category'] === SalaryRuleCategory::Deduction->value) {
-                        $this->accumulatePayrollLine($groupedCredits, $accountId, null, $amount, $employee, $employeeLedgerAccounts);
+                        $this->ensureEmployeeCostCenter($employee, $costCenterId, $accountId);
+                        $this->accumulatePayrollLine($groupedCredits, $accountId, $costCenterId, $amount, $employee, $employeeLedgerAccounts, $costCenterAccounts);
                     } elseif ($line['category'] === SalaryRuleCategory::CompanyContribution->value) {
-                        $this->accumulatePayrollLine($groupedDebits, $accountId, $costCenterId, $amount, $employee, $employeeLedgerAccounts);
+                        $this->ensureEmployeeCostCenter($employee, $costCenterId, $accountId);
+                        $this->accumulatePayrollLine($groupedDebits, $accountId, $costCenterId, $amount, $employee, $employeeLedgerAccounts, $costCenterAccounts);
 
                         $creditAccountId = $this->resolveRuleAccountId($rule, isCredit: true);
 
-                        $this->accumulatePayrollLine($groupedCredits, $creditAccountId, null, $amount, $employee, $employeeLedgerAccounts);
+                        $this->ensureEmployeeCostCenter($employee, $costCenterId, $creditAccountId);
+                        $this->accumulatePayrollLine($groupedCredits, $creditAccountId, $costCenterId, $amount, $employee, $employeeLedgerAccounts, $costCenterAccounts);
                     }
                 }
 
@@ -377,6 +395,7 @@ class PayrollPostingService
                     account_id: $credit['account_id'],
                     debit: 0,
                     credit: $credit['amount'],
+                    cost_center_id: $credit['cost_center_id'],
                     description: $credit['employee_name']
                         ? "استقطاع مسير رواتب - {$credit['employee_name']} - {$description}"
                         : "استقطاعات والتزامات مسير رواتب - {$description}",
@@ -642,10 +661,12 @@ class PayrollPostingService
 
     /**
      * تجميع مبلغ بند راتب في سطر القيد المناسب:
-     * حساب الدفتر المساعد للموظفين يُفرد لكل موظف بطرفه، وبقية الحسابات تُجمَّع على (الحساب + مركز التكلفة)
+     * حساب الدفتر المساعد للموظفين يُفرد لكل موظف بطرفه، وبقية الحسابات تُجمَّع على (الحساب + مركز التكلفة)،
+     * ومركز التكلفة يُسجَّل على حسابات قائمة الدخل والحسابات المُلزِمة به فقط (بقية حسابات الميزانية كالسلف والمستحقات تخص الشركة كلها)
      *
      * @param array<string, array{account_id: int, cost_center_id: ?int, amount: float, party_id: ?string, employee_name: ?string}> $bucket
      * @param array<int, int> $employeeLedgerAccounts
+     * @param array<int, int|true> $costCenterAccounts
      */
     protected function accumulatePayrollLine(
         array &$bucket,
@@ -653,9 +674,10 @@ class PayrollPostingService
         int|string|null $costCenterId,
         float $amount,
         Employee $employee,
-        array $employeeLedgerAccounts
+        array $employeeLedgerAccounts,
+        array $costCenterAccounts
     ): void {
-        $costCenterId = $costCenterId !== null ? (int) $costCenterId : null;
+        $costCenterId = $costCenterId !== null && isset($costCenterAccounts[$accountId]) ? (int) $costCenterId : null;
         $isEmployeeLedger = isset($employeeLedgerAccounts[$accountId]);
         $partyId = $isEmployeeLedger ? (string) $employee->id : null;
         $key = "{$accountId}_{$costCenterId}_" . ($partyId ?? '');
@@ -671,6 +693,43 @@ class PayrollPostingService
         }
 
         $bucket[$key]['amount'] = round($bucket[$key]['amount'] + $amount, 2);
+    }
+
+    /**
+     * إيقاف الاعتماد برسالة تحدد الموظف إذا كان بلا مركز تكلفة وبند راتبه على حساب يتطلب مركز تكلفة
+     */
+    protected function ensureEmployeeCostCenter(Employee $employee, ?int $costCenterId, int $accountId): void
+    {
+        if ($costCenterId !== null || !$this->costCenterRequirement->requiresCostCenter($accountId)) {
+            return;
+        }
+
+        $account = Account::find($accountId);
+        $accountLabel = $account ? "{$account->code} - {$account->name}" : "#{$accountId}";
+
+        throw new Exception(
+            "فشل الاعتماد: الموظف ({$employee->full_name}) غير مرتبط بمركز تكلفة، والحساب ({$accountLabel}) يتطلب مركز تكلفة. "
+            . "اربط قسم الموظف (أو إحدى الإدارات التي يتبعها) بمركز تكلفة من شاشة الأقسام."
+        );
+    }
+
+    /**
+     * مركز التكلفة الفعلي لكل قسم: مركزه المباشر، وإلا مركز أقرب قسم أب مربوط بمركز (الأقسام الفرعية ترث مركز إدارتها)
+     *
+     * @return array<int, int|null> مفهرسة بمعرّف القسم
+     */
+    protected function departmentCostCenters(): array
+    {
+        $costCenters = [];
+
+        // الترتيب الشجري يضمن معالجة الأب قبل أبنائه؛ والأقسام المحذوفة مؤقتاً تُشمل لأن موظفيها قد يبقون عليها
+        foreach (Department::withTrashed()->defaultOrder()->get(['id', 'parent_id', 'cost_center_id', '_lft']) as $department) {
+            $costCenters[(int) $department->id] = $department->cost_center_id !== null
+                ? (int) $department->cost_center_id
+                : ($department->parent_id !== null ? ($costCenters[(int) $department->parent_id] ?? null) : null);
+        }
+
+        return $costCenters;
     }
 
     /**

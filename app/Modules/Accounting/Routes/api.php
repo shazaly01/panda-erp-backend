@@ -69,6 +69,7 @@ Route::middleware('auth:sanctum')
        Route::get('subledger-balances', [ReportController::class, 'getSubledgerBalances']);
        Route::get('trial-balance', [ReportController::class, 'getTrialBalance']);
        Route::get('income-statement', [ReportController::class, 'getIncomeStatement']);
+       Route::get('income-statement/by-cost-center', [ReportController::class, 'getIncomeStatementByCostCenter']);
        Route::get('balance-sheet', [ReportController::class, 'getBalanceSheet']);
     });
 

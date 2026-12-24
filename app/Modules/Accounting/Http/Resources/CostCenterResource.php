@@ -19,6 +19,8 @@ class CostCenterResource extends JsonResource
 
             'parent_id' => $this->parent_id,
             'is_active' => $this->is_active,
+            'is_branch' => (bool) $this->is_branch,
+            'code_prefix' => $this->code_prefix,
             'notes' => $this->notes,
 
             // دعم العرض الشجري

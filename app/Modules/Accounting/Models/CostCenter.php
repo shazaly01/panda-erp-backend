@@ -40,13 +40,22 @@ class CostCenter extends Model
                 abort(409, 'لا يمكن حذف مركز تكلفة رئيسي يحتوي على مراكز فرعية.');
             }
 
-            // 2. حماية القيود: (سنفعلها لاحقاً عند ربط القيود)
-            /*
-            if ($costCenter->journalDetails()->exists()) {
-                abort(409, 'لا يمكن حذف مركز التكلفة لوجود حركات مالية عليه.');
-            }
-            */
+            // 2. حماية القيود والأقسام المرتبطة تتم في CostCenterService::deleteCostCenter قبل الحذف
         });
+    }
+
+    /**
+     * معرّفات المركز وكل المراكز التابعة له في الشجرة (تشمل المحذوفة مؤقتاً لأن حركاتها التاريخية باقية)
+     *
+     * @return array<int, int>
+     */
+    public static function subtreeIds(int $costCenterId): array
+    {
+        return static::withTrashed()
+            ->whereDescendantOrSelf($costCenterId)
+            ->pluck('id')
+            ->map(fn ($id): int => (int) $id)
+            ->all();
     }
 
     protected static function newFactory()

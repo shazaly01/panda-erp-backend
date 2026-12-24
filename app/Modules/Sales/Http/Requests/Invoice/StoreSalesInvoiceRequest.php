@@ -50,12 +50,7 @@ class StoreSalesInvoiceRequest extends FormRequest
             }
         }
 
-        if (! $this->filled('cost_center_id')) {
-            $costCenterId = $terminal?->cost_center_id ?? $user?->default_cost_center_id;
-            if ($costCenterId) {
-                $merged['cost_center_id'] = (int) $costCenterId;
-            }
-        }
+        // مركز التكلفة لا يُحسم هنا: SalesInvoiceService::resolveCostCenterId هو المرجع الوحيد لقاعدته
 
         if (! $this->filled('partner_id') && $terminal?->default_partner_id) {
             $merged['partner_id'] = (int) $terminal->default_partner_id;

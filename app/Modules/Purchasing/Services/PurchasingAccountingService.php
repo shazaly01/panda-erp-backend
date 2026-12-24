@@ -9,9 +9,11 @@ use App\Modules\Accounting\DTO\JournalEntryDto;
 use App\Modules\Accounting\Enums\EntrySource;
 use App\Modules\Accounting\Models\JournalEntry;
 use App\Modules\Accounting\Services\AccountMappingService;
+use App\Modules\Accounting\Services\CostCenterRequirementService;
 use App\Modules\Accounting\Services\JournalEntryService;
 use App\Modules\Accounting\Services\Subledger\PartnerAccountResolver;
 use App\Modules\Core\Models\Partner;
+use App\Modules\Inventory\Models\Warehouse;
 use App\Modules\Purchasing\Models\PurchaseBill;
 use App\Modules\Purchasing\Models\PurchaseReturn;
 use DateTimeInterface;
@@ -22,8 +24,41 @@ class PurchasingAccountingService
     public function __construct(
         protected JournalEntryService $journalEntryService,
         protected AccountMappingService $accountMappingService,
-        protected PartnerAccountResolver $partnerAccountResolver
+        protected PartnerAccountResolver $partnerAccountResolver,
+        protected CostCenterRequirementService $costCenterRequirement
     ) {}
+
+    /**
+     * مركز تكلفة فاتورة الشراء: مركزها الصريح، وإلا مركز مستودعها
+     */
+    protected function billCostCenterId(PurchaseBill $bill): ?int
+    {
+        if ($bill->cost_center_id) {
+            return (int) $bill->cost_center_id;
+        }
+
+        return $this->warehouseCostCenterId($bill->warehouse_id);
+    }
+
+    /**
+     * مركز تكلفة مردود المشتريات: مركز فاتورته الأصلية، وإلا مركز مستودع المردود
+     */
+    protected function returnCostCenterId(PurchaseReturn $return): ?int
+    {
+        return ($return->bill ? $this->billCostCenterId($return->bill) : null)
+            ?? $this->warehouseCostCenterId($return->warehouse_id);
+    }
+
+    protected function warehouseCostCenterId(int|string|null $warehouseId): ?int
+    {
+        if (! $warehouseId) {
+            return null;
+        }
+
+        $costCenterId = Warehouse::whereKey($warehouseId)->value('cost_center_id');
+
+        return $costCenterId !== null ? (int) $costCenterId : null;
+    }
 
     public function createBillJournalEntry(PurchaseBill $bill): ?JournalEntry
     {
@@ -319,7 +354,8 @@ class PurchasingAccountingService
             );
         }
 
-        return $details;
+        // ما يمس قائمة الدخل (مشتريات كمصروف، شحن، خصم مكتسب) يُحمَّل على مركز تكلفة الفاتورة
+        return $this->costCenterRequirement->assignToDocumentLines($details, $this->billCostCenterId($bill));
     }
 
     protected function buildReturnJournalEntryDetails(PurchaseReturn $return): array
@@ -387,6 +423,7 @@ class PurchasingAccountingService
             );
         }
 
-        return $details;
+        // عكس المصروف يُحمَّل على نفس مركز تكلفة الفاتورة الأصلية
+        return $this->costCenterRequirement->assignToDocumentLines($details, $this->returnCostCenterId($return));
     }
 }

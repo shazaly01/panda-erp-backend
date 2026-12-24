@@ -17,7 +17,8 @@ use Illuminate\Validation\ValidationException;
 class JournalEntryService
 {
     public function __construct(
-        protected SequenceService $sequenceService
+        protected SequenceService $sequenceService,
+        protected CostCenterRequirementService $costCenterRequirement
     ) {}
 
     /**
@@ -68,8 +69,11 @@ class JournalEntryService
             ]);
         }
 
-        // 3. التحقق من التوازن للبيانات الجديدة
+        // 3. التحقق من التوازن للبيانات الجديدة (ومن مراكز التكلفة الإلزامية إن كان القيد مُرحّلاً)
         $this->validateBalance($dto);
+        if ($entry->status === EntryStatus::Posted) {
+            $this->costCenterRequirement->assertLines($dto->details);
+        }
 
         return DB::transaction(function () use ($entry, $dto) {
             // تحديث البيانات الأساسية مع الإبقاء على رقم القيد وحالة الترحيل كما هي
@@ -110,6 +114,7 @@ class JournalEntryService
         }
 
         $this->validateBalance($dto);
+        $this->costCenterRequirement->assertLines($dto->details);
 
         return DB::transaction(function () use ($entry, $dto) {
             $entry->update([
@@ -182,6 +187,9 @@ class JournalEntryService
                 'balance' => ['لا يمكن ترحيل قيد غير متزن.'],
             ]);
         }
+
+        // مراكز التكلفة الإلزامية على الحسابات المُعلَّمة (أو الموروثة من آبائها)
+        $this->costCenterRequirement->assertLines($entry->details()->get());
 
         return DB::transaction(function () use ($entry) {
             $entryDate = $entry->date instanceof CarbonInterface

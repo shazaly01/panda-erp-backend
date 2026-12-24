@@ -26,6 +26,7 @@ class Warehouse extends Model
         'address',
         'manager_id',
         'account_id',
+        'cost_center_id', // مركز تكلفة الفرع الذي يتبعه المستودع (لقائمة الدخل حسب المراكز)
         'is_operating',
         'is_active',
     ];
@@ -33,6 +34,7 @@ class Warehouse extends Model
     protected $casts = [
         'manager_id' => 'integer',
         'account_id' => 'integer',
+        'cost_center_id' => 'integer',
         'is_operating' => 'boolean',
         'is_active' => 'boolean',
         'created_at' => 'datetime',

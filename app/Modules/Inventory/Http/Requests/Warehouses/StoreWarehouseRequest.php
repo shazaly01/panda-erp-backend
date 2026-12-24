@@ -40,6 +40,7 @@ class StoreWarehouseRequest extends FormRequest
                 Rule::exists('accounts', 'id')
                     ->where(fn ($q) => $q->where('is_transactional', true)->whereNull('deleted_at')),
             ],
+            'cost_center_id' => ['nullable', 'integer', Rule::exists('cost_centers', 'id')->whereNull('deleted_at')],
             'is_operating' => ['sometimes', 'boolean'],
             'is_active' => ['sometimes', 'boolean'],
         ];
@@ -55,6 +56,7 @@ class StoreWarehouseRequest extends FormRequest
             'code.unique' => 'رمز المستودع مستخدم من قبل.',
             'name.required' => 'اسم المستودع مطلوب.',
             'manager_id.exists' => 'المسؤول المحدد غير موجود في النظام.',
+            'cost_center_id.exists' => 'مركز التكلفة المحدد غير موجود.',
             'account_id.exists' => 'الحساب المالي المحدد غير صالح، يجب اختيار حساب فرعي نشط يقبل القيود.',
         ];
     }

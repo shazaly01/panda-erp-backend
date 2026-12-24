@@ -10,11 +10,13 @@ use App\Modules\Accounting\Enums\AccountType;
 use App\Modules\Accounting\Enums\FiscalYearStatus;
 use App\Modules\Accounting\Models\Account;
 use App\Modules\Accounting\Models\AccountMapping;
+use App\Modules\Accounting\Models\CostCenter;
 use App\Modules\Accounting\Models\Currency;
 use App\Modules\Accounting\Models\FiscalYear;
 use App\Modules\Accounting\Models\JournalEntry;
 use App\Modules\HR\Database\Seeders\SalaryRulesSeeder;
 use App\Modules\HR\Database\Seeders\SalaryStructureSeeder;
+use App\Modules\HR\Enums\DepartmentType;
 use App\Modules\HR\Enums\EmployeeStatus;
 use App\Modules\HR\Enums\EmploymentType;
 use App\Modules\HR\Enums\PaymentMethod;
@@ -25,6 +27,7 @@ use App\Modules\HR\Enums\SalaryRuleSystemSource;
 use App\Modules\HR\Enums\SalaryRuleType;
 use App\Modules\HR\Models\AttendanceLog;
 use App\Modules\HR\Models\Contract;
+use App\Modules\HR\Models\Department;
 use App\Modules\HR\Models\Employee;
 use App\Modules\HR\Models\PayGroup;
 use App\Modules\HR\Models\PayPeriod;
@@ -247,6 +250,65 @@ class PayrollEngineTest extends ApiTestCase
         $this->assertEquals(round((float) $entry->details->sum('debit'), 2), round((float) $entry->details->sum('credit'), 2));
         $penaltyCredit = (float) $entry->details->where('account_id', $this->penaltiesIncomeAccount->id)->sum('credit');
         $this->assertEquals(1500.00, round($penaltyCredit, 2));
+    }
+
+    #[Test]
+    public function it_tags_income_statement_lines_with_the_inherited_department_cost_center_including_deductions(): void
+    {
+        $january = $this->createPayPeriod(1);
+
+        $branch = CostCenter::create(['code' => 'KRT', 'name' => 'فرع الخرطوم', 'is_active' => true]);
+        $administration = Department::create([
+            'name' => 'إدارة الفرع', 'code' => 'D-ADM', 'type' => DepartmentType::Administration, 'cost_center_id' => $branch->id, 'is_active' => true,
+        ]);
+        // قسم فرعي بلا مركز تكلفة: يرث مركز إدارته
+        $section = Department::create([
+            'name' => 'قسم المبيعات', 'code' => 'D-SAL', 'type' => DepartmentType::Section, 'parent_id' => $administration->id, 'is_active' => true,
+        ]);
+
+        $employee = $this->createEmployeeOnStandardStructure('موظف القسم الفرعي');
+        $employee->update(['department_id' => $section->id]);
+        $this->createPenaltyInput($employee, 1000, "{$this->year}-01-15");
+
+        $batch = $this->payrollPostingService->postPayrollBatch(
+            collect([$employee->fresh()]),
+            $january,
+            PayrollRunType::Regular,
+            'مسير يناير'
+        );
+
+        $details = JournalEntry::with('details.account')->findOrFail($batch->journal_entry_id)->details;
+
+        foreach ($details as $detail) {
+            $isProfitLoss = in_array($detail->account->type, [AccountType::REVENUE, AccountType::EXPENSE], true);
+            $this->assertSame(
+                $isProfitLoss ? $branch->id : null,
+                $detail->cost_center_id !== null ? (int) $detail->cost_center_id : null,
+                "سطر الحساب {$detail->account->code} يجب أن يحمل مركز التكلفة " . ($isProfitLoss ? 'الموروث' : 'فارغاً')
+            );
+        }
+
+        // الجزاء (استقطاع على حساب إيراد) يحمل مركز تكلفة الموظف
+        $penaltyLine = $details->firstWhere('account_id', $this->penaltiesIncomeAccount->id);
+        $this->assertEquals(1000.00, round((float) $penaltyLine->credit, 2));
+        $this->assertSame($branch->id, (int) $penaltyLine->cost_center_id);
+    }
+
+    #[Test]
+    public function it_stops_payroll_naming_the_employee_when_a_required_cost_center_is_missing(): void
+    {
+        $january = $this->createPayPeriod(1);
+        $employee = $this->createEmployeeOnStandardStructure('موظف بلا قسم');
+
+        Account::where('code', '6101')->update(['requires_cost_center' => true]);
+
+        try {
+            $this->payrollPostingService->postPayrollBatch(collect([$employee]), $january, PayrollRunType::Regular, 'مسير يناير');
+            $this->fail('كان يجب إيقاف الاعتماد لغياب مركز تكلفة الموظف.');
+        } catch (Exception $e) {
+            $this->assertStringContainsString('موظف بلا قسم', $e->getMessage());
+            $this->assertStringContainsString('6101', $e->getMessage());
+        }
     }
 
     #[Test]

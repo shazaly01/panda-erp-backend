@@ -73,6 +73,8 @@ class ReportController extends Controller
             'target_id'      => ['required', 'integer'],
             'cost_center_id' => ['nullable', 'integer', 'exists:cost_centers,id'],
             'include_drafts' => ['nullable', 'boolean'], // [جديد] استقبال حقل تضمين المسودات
+            // السطور غير المحمّلة على أي مركز تكلفة (عمود "بدون مركز" في قائمة الدخل)
+            'without_cost_center' => ['nullable', 'boolean'],
         ]);
 
         // كشف الحساب المساعد للأطراف: يُبنى من الطرف عبر الحسابات الرئيسية لدوره (لا يحتاج حساباً في الشجرة لكل طرف)
@@ -86,8 +88,9 @@ class ReportController extends Controller
                     roles: array_map(fn (string $role): SubledgerType => SubledgerType::from($role), $partyRoles['roles']),
                     fromDate: $validated['from_date'],
                     toDate: $validated['to_date'],
-                    costCenterId: $validated['cost_center_id'] ?? null,
-                    includeDrafts: $request->boolean('include_drafts')
+                    costCenterId: isset($validated['cost_center_id']) ? (int) $validated['cost_center_id'] : null,
+                    includeDrafts: $request->boolean('include_drafts'),
+                    withoutCostCenter: $request->boolean('without_cost_center')
                 ),
             ]);
         }
@@ -103,10 +106,11 @@ class ReportController extends Controller
             accountId: $resolvedTarget['account_id'],
             fromDate: $validated['from_date'],
             toDate: $validated['to_date'],
-            costCenterId: $validated['cost_center_id'] ?? null,
+            costCenterId: isset($validated['cost_center_id']) ? (int) $validated['cost_center_id'] : null,
             partyType: $resolvedTarget['party_type'],
             partyId: $resolvedTarget['party_id'],
-            includeDrafts: $request->boolean('include_drafts') // الحل هنا: تحويل آمن وحقيقي لـ bool
+            includeDrafts: $request->boolean('include_drafts'), // الحل هنا: تحويل آمن وحقيقي لـ bool
+            withoutCostCenter: $request->boolean('without_cost_center')
         );
 
         // 4. إرجاع النتيجة
@@ -199,12 +203,39 @@ class ReportController extends Controller
             'from_date'      => ['required', 'date'],
             'to_date'        => ['required', 'date', 'after_or_equal:from_date'],
             'include_drafts' => ['nullable', 'boolean'],
+            'cost_center_id' => ['nullable', 'integer', 'exists:cost_centers,id'],
         ]);
 
         $reportData = $this->incomeStatementService->getIncomeStatement(
             $validated['from_date'],
             $validated['to_date'],
-            $request->boolean('include_drafts')
+            $request->boolean('include_drafts'),
+            isset($validated['cost_center_id']) ? (int) $validated['cost_center_id'] : null
+        );
+
+        return response()->json([
+            'success' => true,
+            'data'    => $reportData
+        ]);
+    }
+
+    /**
+     * واجهة برمجة استخراج قائمة الدخل حسب مراكز التكلفة (مصفوفة: مركز لكل عمود)
+     */
+    public function getIncomeStatementByCostCenter(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'from_date'             => ['required', 'date'],
+            'to_date'               => ['required', 'date', 'after_or_equal:from_date'],
+            'include_drafts'        => ['nullable', 'boolean'],
+            'parent_cost_center_id' => ['nullable', 'integer', 'exists:cost_centers,id'],
+        ]);
+
+        $reportData = $this->incomeStatementService->getIncomeStatementByCostCenter(
+            $validated['from_date'],
+            $validated['to_date'],
+            $request->boolean('include_drafts'),
+            isset($validated['parent_cost_center_id']) ? (int) $validated['parent_cost_center_id'] : null
         );
 
         return response()->json([

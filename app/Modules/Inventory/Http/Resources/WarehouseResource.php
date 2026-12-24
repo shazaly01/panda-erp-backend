@@ -24,6 +24,7 @@ class WarehouseResource extends JsonResource
             'address'      => $this->address,
             'manager_id'   => $this->manager_id,
             'account_id'   => $this->account_id,
+            'cost_center_id' => $this->cost_center_id,
             'is_operating' => (bool) $this->is_operating,
             'is_active'    => (bool) $this->is_active,
             'manager'      => $this->whenLoaded('manager', function () {

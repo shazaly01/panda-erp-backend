@@ -7,12 +7,14 @@ namespace App\Modules\Sales\Services;
 use App\Models\User;
 use App\Modules\Accounting\Models\BankAccount;
 use App\Modules\Accounting\Models\Box;
+use App\Modules\Accounting\Models\CostCenter;
 use App\Modules\Accounting\Models\Currency;
 use App\Modules\Core\Services\SequenceService;
 use App\Modules\Inventory\Models\Bom;
 use App\Modules\Inventory\Models\Product;
 use App\Modules\Inventory\Models\ProductStock;
 use App\Modules\Inventory\Models\ProductUnit;
+use App\Modules\Inventory\Models\Warehouse;
 use App\Modules\Inventory\Services\StockMovementService;
 use App\Modules\Sales\Models\PosShift;
 use App\Modules\Sales\Models\PosTable;
@@ -23,6 +25,7 @@ use Carbon\Carbon;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use RuntimeException;
 
 class SalesInvoiceService
@@ -211,11 +214,13 @@ class SalesInvoiceService
                 throw new RuntimeException('يجب تحديد المستودع أو تعيين مستودع افتراضي للمستخدم.');
             }
 
-            $costCenterId = $terminal?->cost_center_id
-                ? (int) $terminal->cost_center_id
-                : (array_key_exists('cost_center_id', $data) && $data['cost_center_id'] !== null
-                    ? (int) $data['cost_center_id']
-                    : ($user?->default_cost_center_id ? (int) $user->default_cost_center_id : null));
+            $costCenterId = $this->resolveCostCenterId(
+                terminal: $terminal,
+                requested: ! empty($data['cost_center_id']) ? (int) $data['cost_center_id'] : null,
+                current: null,
+                user: $user,
+                warehouseId: $warehouseId
+            );
 
             $partnerId = ! empty($data['partner_id'])
                 ? (int) $data['partner_id']
@@ -473,7 +478,14 @@ class SalesInvoiceService
                     : $invoice->customer_name_text,
                 'branch_id' => array_key_exists('branch_id', $data) ? $data['branch_id'] : $invoice->branch_id,
                 'warehouse_id' => $data['warehouse_id'] ?? $invoice->warehouse_id,
-                'cost_center_id' => array_key_exists('cost_center_id', $data) ? $data['cost_center_id'] : $invoice->cost_center_id,
+                // نفس قاعدة الإنشاء: نقطة البيع (لوردية الفاتورة الحالية، ولو انتقلت لوردية المحصّل) تفرض مركزها
+                'cost_center_id' => $this->resolveCostCenterId(
+                    terminal: $invoice->shift?->terminal,
+                    requested: ! empty($data['cost_center_id']) ? (int) $data['cost_center_id'] : null,
+                    current: $invoice->cost_center_id ? (int) $invoice->cost_center_id : null,
+                    user: User::find($userId),
+                    warehouseId: (int) ($data['warehouse_id'] ?? $invoice->warehouse_id)
+                ),
                 'currency_id' => $currencyId,
                 'exchange_rate' => $data['exchange_rate'] ?? ($invoice->exchange_rate ?: 1.0000),
                 'pos_table_id' => array_key_exists('pos_table_id', $data)
@@ -1126,6 +1138,56 @@ class SalesInvoiceService
         return ProductUnit::where('product_id', $productId)
             ->orderByDesc('is_base_unit')
             ->first();
+    }
+
+    /**
+     * المرجع الوحيد لمركز تكلفة فاتورة المبيعات (إنشاءً وتعديلاً):
+     * 1) فاتورة على وردية نقطة بيع لها مركز: مركز النقطة إلزامي، ليبقى إيراد كل نقطة في مركزها
+     *    (اختيار مركز مختلف يُرفض صراحةً بدل استبداله بصمت).
+     * 2) غير ذلك: المركز المختار ← المركز الحالي للفاتورة (عند التعديل) ← مركز المستخدم الافتراضي ← مركز المستودع.
+     *
+     * $current يُمرَّر عند التعديل حتى لا يُعدّ إرسال المركز المحفوظ مسبقاً محاولة تغيير
+     * (مثل تحصيل طاولة مفتوحة من وردية نقطة أخرى).
+     */
+    protected function resolveCostCenterId(
+        ?PosTerminal $terminal,
+        ?int $requested,
+        ?int $current,
+        ?User $user,
+        int $warehouseId
+    ): ?int {
+        if ($terminal?->cost_center_id) {
+            $terminalCostCenterId = (int) $terminal->cost_center_id;
+
+            if ($requested !== null && $requested !== $terminalCostCenterId && $requested !== $current) {
+                $center = CostCenter::withTrashed()->find($terminalCostCenterId);
+
+                throw ValidationException::withMessages([
+                    'cost_center_id' => [sprintf(
+                        'نقطة البيع (%s) مرتبطة بمركز التكلفة (%s) ولا يمكن تغييره على فواتيرها.',
+                        $terminal->name,
+                        $center ? "{$center->code} - {$center->name}" : "#{$terminalCostCenterId}"
+                    )],
+                ]);
+            }
+
+            return $terminalCostCenterId;
+        }
+
+        $fallback = $requested
+            ?? $current
+            ?? ($user?->default_cost_center_id ? (int) $user->default_cost_center_id : null);
+
+        if ($fallback !== null) {
+            return $fallback;
+        }
+
+        // آخر بديل: مركز تكلفة مستودع البيع حتى لا يسقط الإيراد في "بدون مركز"
+        $warehouseCostCenterId = $warehouseId > 0
+            ? Warehouse::whereKey($warehouseId)->value('cost_center_id')
+            : null;
+
+        return $warehouseCostCenterId !== null ? (int) $warehouseCostCenterId : null;
     }
 
     protected function resolveProductUnitId(int $productId, ?int $unitId): int

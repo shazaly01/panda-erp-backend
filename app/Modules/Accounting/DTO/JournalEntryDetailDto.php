@@ -19,4 +19,20 @@ readonly class JournalEntryDetailDto
         // أو تسبب Overflow إذا كانت int. النص هو الخيار الآمن للنقل.
         public ?string $party_id = null,
     ) {}
+
+    /**
+     * نسخة من السطر بمركز تكلفة آخر (الكائن غير قابل للتعديل)
+     */
+    public function withCostCenter(?int $costCenterId): self
+    {
+        return new self(
+            account_id: $this->account_id,
+            debit: $this->debit,
+            credit: $this->credit,
+            cost_center_id: $costCenterId,
+            description: $this->description,
+            party_type: $this->party_type,
+            party_id: $this->party_id,
+        );
+    }
 }

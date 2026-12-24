@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Accounting\Services\Reporting;
 
 use App\Modules\Accounting\Models\Account;
+use App\Modules\Accounting\Models\CostCenter;
 use App\Modules\Accounting\Models\JournalEntry;
 use App\Modules\Accounting\Models\JournalEntryDetail;
 use App\Modules\Accounting\Models\Voucher;
@@ -45,17 +46,19 @@ class AccountStatementService
         ?int $costCenterId = null,
         ?string $partyType = null,
         ?int $partyId = null,
-        bool $includeDrafts = false // [جديد] خيار تضمين المسودات
+        bool $includeDrafts = false, // [جديد] خيار تضمين المسودات
+        bool $withoutCostCenter = false
     ): array {
         // 1. جلب معلومات الحساب لمعرفة طبيعته
         $account = Account::findOrFail($accountId);
         $nature = $account->nature;
 
         $scope = [
-            'account_ids'    => [$accountId],
-            'cost_center_id' => $costCenterId,
-            'party_type'     => $partyType,
-            'party_id'       => $partyId,
+            'account_ids'         => [$accountId],
+            'cost_center_id'      => $costCenterId,
+            'without_cost_center' => $withoutCostCenter,
+            'party_type'          => $partyType,
+            'party_id'            => $partyId,
         ];
 
         $report = $this->buildStatement($scope, $fromDate, $toDate, $nature, $includeDrafts, false);
@@ -103,7 +106,8 @@ class AccountStatementService
         string $fromDate,
         string $toDate,
         ?int $costCenterId = null,
-        bool $includeDrafts = false
+        bool $includeDrafts = false,
+        bool $withoutCostCenter = false
     ): array {
         $partyClass = PartyRegistry::normalize($partyType);
         $party = PartyRegistry::find($partyClass, $partyId);
@@ -127,10 +131,11 @@ class AccountStatementService
         $display = PartyRegistry::describe($party);
 
         $report = $this->buildStatement([
-            'account_ids'    => $accountIds,
-            'cost_center_id' => $costCenterId,
-            'party_type'     => $partyClass,
-            'party_id'       => $partyId,
+            'account_ids'         => $accountIds,
+            'cost_center_id'      => $costCenterId,
+            'without_cost_center' => $withoutCostCenter,
+            'party_type'          => $partyClass,
+            'party_id'            => $partyId,
         ], $fromDate, $toDate, $nature, $includeDrafts, true);
 
         return [
@@ -251,7 +256,8 @@ class AccountStatementService
 
     /**
      * الاستعلام الأساسي الموحد لنطاق الكشف:
-     * account_ids (إلزامي)، cost_center_id، party_type + party_id، unassigned_only (السطور بلا طرف)
+     * account_ids (إلزامي)، cost_center_id (المركز وكل ما تحته، مطابقاً لقائمة الدخل)،
+     * without_cost_center (السطور بلا مركز فقط)، party_type + party_id، unassigned_only (السطور بلا طرف)
      */
     protected function scopedQuery(array $scope, bool $includeDrafts): Builder
     {
@@ -261,14 +267,16 @@ class AccountStatementService
 
         $partyType = $scope['party_type'] ?? null;
         $partyId = $scope['party_id'] ?? null;
-        $costCenterId = $scope['cost_center_id'] ?? null;
+        $withoutCostCenter = !empty($scope['without_cost_center']);
+        $costCenterId = $withoutCostCenter ? null : ($scope['cost_center_id'] ?? null);
 
         return JournalEntryDetail::query()
             ->join('journal_entries', 'journal_entries.id', '=', 'journal_entry_details.journal_entry_id')
             ->whereNull('journal_entries.deleted_at')
             ->whereIn('journal_entries.status', $statuses)
             ->whereIn('journal_entry_details.account_id', $scope['account_ids'])
-            ->when($costCenterId, fn ($q) => $q->where('journal_entry_details.cost_center_id', $costCenterId))
+            ->when($withoutCostCenter, fn ($q) => $q->whereNull('journal_entry_details.cost_center_id'))
+            ->when($costCenterId, fn ($q) => $q->whereIn('journal_entry_details.cost_center_id', CostCenter::subtreeIds((int) $costCenterId)))
             ->when($partyType && $partyId, fn ($q) => $q->where('journal_entry_details.party_type', $partyType)
                                                        ->where('journal_entry_details.party_id', $partyId))
             ->when(!empty($scope['unassigned_only']), fn ($q) => $q->whereNull('journal_entry_details.party_type'));

@@ -8,6 +8,7 @@ use App\Modules\Accounting\DTO\JournalEntryDetailDto;
 use App\Modules\Accounting\DTO\JournalEntryDto;
 use App\Modules\Accounting\Models\JournalEntry;
 use App\Modules\Accounting\Services\AccountMappingService;
+use App\Modules\Accounting\Services\CostCenterRequirementService;
 use App\Modules\Accounting\Services\JournalEntryService;
 use App\Modules\Inventory\Models\Adjustment;
 use Illuminate\Support\Facades\DB;
@@ -17,7 +18,8 @@ class InventoryAccountingService
 {
     public function __construct(
         protected JournalEntryService $journalEntryService,
-        protected AccountMappingService $accountMappingService
+        protected AccountMappingService $accountMappingService,
+        protected CostCenterRequirementService $costCenterRequirement
     ) {}
 
     /**
@@ -60,6 +62,12 @@ class InventoryAccountingService
         if (empty($details)) {
             return null;
         }
+
+        // خسائر وأرباح التسوية (التالف، العجز، الزيادة) تُحمَّل على مركز تكلفة المستودع (الفرع الذي يتبعه)
+        $details = $this->costCenterRequirement->assignToDocumentLines(
+            $details,
+            $adjustment->warehouse?->cost_center_id ? (int) $adjustment->warehouse->cost_center_id : null
+        );
 
         return DB::transaction(function () use ($adjustment, $details, $entrySource, $description) {
             $entryDto = new JournalEntryDto(

@@ -20,6 +20,7 @@ class UpdatePurchaseBillRequest extends FormRequest
         return [
             'supplier_id' => ['required', 'integer', 'exists:partners,id'],
             'warehouse_id' => ['nullable', 'integer', 'exists:inventory_warehouses,id'],
+            'cost_center_id' => ['nullable', 'integer', 'exists:cost_centers,id'],
             'purchase_order_id' => ['nullable', 'integer', 'exists:purchasing_orders,id'],
             'receipt_id' => ['nullable', 'integer', 'exists:purchasing_receipts,id'],
             'currency_id' => ['required', 'integer', 'exists:currencies,id'],
@@ -51,6 +52,7 @@ class UpdatePurchaseBillRequest extends FormRequest
         return [
             'supplier_id' => 'المورد',
             'warehouse_id' => 'المستودع',
+            'cost_center_id' => 'مركز التكلفة',
             'purchase_order_id' => 'أمر الشراء',
             'receipt_id' => 'سند الاستلام المخزني',
             'currency_id' => 'العملة',

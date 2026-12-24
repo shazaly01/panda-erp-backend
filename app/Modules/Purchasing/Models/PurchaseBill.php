@@ -30,6 +30,7 @@ class PurchaseBill extends Model
         'supplier_bill_number',
         'supplier_id',
         'warehouse_id',
+        'cost_center_id', // مركز تكلفة الفاتورة (وإلا مركز مستودعها) لما يمس قائمة الدخل منها
         'purchase_order_id',
         'receipt_id',
         'currency_id',
@@ -60,6 +61,7 @@ class PurchaseBill extends Model
         'status' => BillStatus::class,
         'supplier_id' => 'integer',
         'warehouse_id' => 'integer',
+        'cost_center_id' => 'integer',
         'purchase_order_id' => 'integer',
         'receipt_id' => 'integer',
         'currency_id' => 'integer',

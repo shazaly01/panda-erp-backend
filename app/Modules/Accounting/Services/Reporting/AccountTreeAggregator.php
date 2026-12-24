@@ -6,6 +6,7 @@ namespace App\Modules\Accounting\Services\Reporting;
 
 use App\Modules\Accounting\Enums\EntryStatus;
 use App\Modules\Accounting\Models\Account;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -30,8 +31,36 @@ class AccountTreeAggregator
 
     /**
      * مجاميع المدين والدائن للقيود المباشرة على كل حساب ضمن فترة (أو تراكمياً حتى تاريخ)، مفهرسة بمعرّف الحساب
+     *
+     * @param array<int, int>|null $costCenterIds حصر الحركات في مراكز تكلفة محددة (null = كل الحركات)
      */
-    public function lineTotals(bool $includeDrafts, string $toDate, ?string $fromDate = null): Collection
+    public function lineTotals(bool $includeDrafts, string $toDate, ?string $fromDate = null, ?array $costCenterIds = null): Collection
+    {
+        return $this->linesQuery($includeDrafts, $toDate, $fromDate)
+            ->when($costCenterIds !== null, fn ($q) => $q->whereIn('jed.cost_center_id', $costCenterIds))
+            ->selectRaw('jed.account_id, SUM(jed.debit) as total_debit, SUM(jed.credit) as total_credit')
+            ->groupBy('jed.account_id')
+            ->get()
+            ->keyBy('account_id');
+    }
+
+    /**
+     * مجاميع المدين والدائن للقيود المباشرة مفصّلة حسب (الحساب + مركز التكلفة)؛ مركز التكلفة null = حركات غير موزعة
+     *
+     * @return Collection<int, object{account_id: int, cost_center_id: ?int, total_debit: string, total_credit: string}>
+     */
+    public function lineTotalsByCostCenter(bool $includeDrafts, string $toDate, ?string $fromDate = null): Collection
+    {
+        return $this->linesQuery($includeDrafts, $toDate, $fromDate)
+            ->selectRaw('jed.account_id, jed.cost_center_id, SUM(jed.debit) as total_debit, SUM(jed.credit) as total_credit')
+            ->groupBy('jed.account_id', 'jed.cost_center_id')
+            ->get();
+    }
+
+    /**
+     * الاستعلام الأساسي لسطور القيود المعتمدة (ومسوداتها اختيارياً) ضمن فترة أو حتى تاريخ
+     */
+    protected function linesQuery(bool $includeDrafts, string $toDate, ?string $fromDate): Builder
     {
         $statuses = $includeDrafts
             ? [EntryStatus::Posted->value, EntryStatus::Draft->value]
@@ -45,11 +74,7 @@ class AccountTreeAggregator
                 $fromDate,
                 fn ($q) => $q->whereBetween('je.date', [$fromDate, $toDate]),
                 fn ($q) => $q->where('je.date', '<=', $toDate)
-            )
-            ->selectRaw('jed.account_id, SUM(jed.debit) as total_debit, SUM(jed.credit) as total_credit')
-            ->groupBy('jed.account_id')
-            ->get()
-            ->keyBy('account_id');
+            );
     }
 
     /**

@@ -25,6 +25,7 @@ class PurchaseBillResource extends JsonResource
             'supplier_bill_number' => $this->supplier_bill_number,
             'supplier_id' => $this->supplier_id,
             'warehouse_id' => $this->warehouse_id,
+            'cost_center_id' => $this->cost_center_id,
             'purchase_order_id' => $this->purchase_order_id,
             'receipt_id' => $this->receipt_id,
             'currency_id' => $this->currency_id,

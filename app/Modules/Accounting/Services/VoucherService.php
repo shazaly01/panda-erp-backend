@@ -34,7 +34,8 @@ use Illuminate\Support\Facades\DB;
 class VoucherService
 {
     public function __construct(
-        protected SequenceService $sequenceService
+        protected SequenceService $sequenceService,
+        protected CostCenterRequirementService $costCenterRequirement
     ) {}
 
     /**
@@ -373,18 +374,22 @@ class VoucherService
         ]);
 
         // ب) الأطراف التفصيلية (الموردين / العملاء / المصروفات)
+        // السطر بلا مركز تكلفة يأخذ فرع السند، فمصروف يُصرف من فرع يُحمَّل عليه ما لم يُحدَّد غيره
         foreach ($voucher->details as $detail) {
             JournalEntryDetail::create([
                 'journal_entry_id' => $journalEntry->id,
                 'account_id'       => $detail->account_id,
                 'debit'            => $isPayment ? $detail->amount : 0.0,
                 'credit'           => $isPayment ? 0.0 : $detail->amount,
-                'cost_center_id'   => $detail->cost_center_id,
+                'cost_center_id'   => $detail->cost_center_id ?? $voucher->branch_id,
                 'description'      => $detail->description ?? $voucher->description,
                 'party_type'       => $detail->party_type,
                 'party_id'         => $detail->party_id ? (string) $detail->party_id : null,
             ]);
         }
+
+        // مراكز التكلفة الإلزامية على الحسابات المُعلَّمة (التنفيذ داخل معاملة الترحيل فيُلغى عند الرفض)
+        $this->costCenterRequirement->assertLines($journalEntry->details()->get());
     }
 
     /**
