@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Modules\Clinic\Http\Resources;
 
+use App\Modules\Clinic\Models\PatientAccount;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -25,7 +26,7 @@ class MedicalCenterResource extends JsonResource
             'latitude'          => $this->latitude !== null ? (float) $this->latitude : null,
             'longitude'         => $this->longitude !== null ? (float) $this->longitude : null,
             'is_active'         => (bool) $this->is_active,
-            'notes'             => $this->notes,
+            'notes'             => $this->when(! $request->user() instanceof PatientAccount, $this->notes),
             'doctor_assignment' => $this->whenPivotLoaded('clinic_center_doctor', fn (): array => [
                 'room_number'          => $this->pivot->room_number,
                 'consultation_minutes' => $this->pivot->consultation_minutes !== null ? (int) $this->pivot->consultation_minutes : null,

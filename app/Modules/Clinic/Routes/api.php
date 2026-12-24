@@ -10,30 +10,45 @@ use App\Modules\Clinic\Http\Controllers\DoctorScheduleController;
 use App\Modules\Clinic\Http\Controllers\MedicalCenterController;
 use App\Modules\Clinic\Http\Controllers\MedicalRecordController;
 use App\Modules\Clinic\Http\Controllers\PatientAuthController;
+use App\Modules\Clinic\Http\Controllers\PatientCatalogController;
 use App\Modules\Clinic\Http\Controllers\PatientController;
+use App\Modules\Clinic\Http\Controllers\PatientDeviceController;
+use App\Modules\Clinic\Http\Controllers\PatientLinkRequestController;
+use App\Modules\Clinic\Http\Controllers\PatientVisitController;
 use App\Modules\Clinic\Http\Controllers\SpecialtyController;
 use App\Modules\Clinic\Http\Controllers\VisitController;
+use App\Modules\Clinic\Http\Middleware\EnsurePatientAppEnabled;
 use Illuminate\Support\Facades\Route;
 
 // =========================================================================
 // أولاً: مسارات تطبيق المرضى (معزولة تحت بادئة clinic/patient)
 // =========================================================================
-Route::prefix('clinic/patient')->group(function (): void {
+Route::prefix('clinic/patient')->middleware(EnsurePatientAppEnabled::class)->group(function (): void {
 
-    // 1. مصادقة حساب المريض (مسارات عامة)
+    // 1. دخول المريض برقم الهاتف ورمز التحقق (مسارات عامة)
+    // حد الـ IP واسع لأن شبكات الهاتف تجمع مشتركين كثيرين خلف عنوان واحد، والحد الدقيق لكل رقم داخل PatientOtpService
     Route::prefix('auth')->group(function (): void {
-        Route::post('register', [PatientAuthController::class, 'register']);
-        Route::post('verify-otp', [PatientAuthController::class, 'verifyOtp']);
-        Route::post('resend-otp', [PatientAuthController::class, 'resendOtp']);
-        Route::post('login', [PatientAuthController::class, 'login']);
+        Route::post('otp/request', [PatientAuthController::class, 'requestOtp'])->middleware('throttle:30,10,clinic-otp-request');
+        Route::post('otp/verify', [PatientAuthController::class, 'verifyOtp'])->middleware('throttle:60,10,clinic-otp-verify');
+        Route::post('complete-profile', [PatientAuthController::class, 'completeProfile'])->middleware('throttle:30,10,clinic-complete-profile');
     });
 
-    // 2. مسارات المريض المحمية (مقصورة حصراً على توكنات PatientAccount)
+    // 2. تصفح عام قبل تسجيل الدخول
+    Route::prefix('catalog')->middleware('throttle:300,1,clinic-catalog')->group(function (): void {
+        Route::get('specialties', [PatientCatalogController::class, 'specialties']);
+        Route::get('centers', [PatientCatalogController::class, 'centers']);
+        Route::get('doctors', [PatientCatalogController::class, 'doctors']);
+        Route::get('doctors/{doctor}', [PatientCatalogController::class, 'doctor'])->whereNumber('doctor');
+        Route::get('doctors/{doctor}/availability', [PatientCatalogController::class, 'availability'])->whereNumber('doctor');
+    });
+
+    // 3. مسارات المريض المحمية (مقصورة حصراً على توكنات PatientAccount)
     Route::middleware('auth:sanctum')->group(function (): void {
 
         // الجلسة والبيانات الشخصية
         Route::get('auth/me', [PatientAuthController::class, 'me']);
         Route::post('auth/logout', [PatientAuthController::class, 'logout']);
+        Route::post('devices', [PatientDeviceController::class, 'store']);
 
         // استعراض المراكز الصحية والتخصصات والأطباء وجداول الدوام
         Route::get('centers', [MedicalCenterController::class, 'index']);
@@ -53,10 +68,11 @@ Route::prefix('clinic/patient')->group(function (): void {
 
         // حجوزات وزيارات المريض
         Route::get('visits', [VisitController::class, 'index']);
-        Route::post('visits', [VisitController::class, 'store']);
+        Route::post('visits', [PatientVisitController::class, 'store']);
         Route::get('visits/{visit}', [VisitController::class, 'show']);
+        Route::get('visits/{visit}/live', [PatientVisitController::class, 'live']);
         Route::post('visits/{visit}/confirm', [VisitController::class, 'confirm']);
-        Route::post('visits/{visit}/cancel', [VisitController::class, 'cancel']);
+        Route::post('visits/{visit}/cancel', [PatientVisitController::class, 'cancel']);
 
         // الأرشيف الطبي ورفع النتائج
         Route::get('medical-records', [MedicalRecordController::class, 'index']);
@@ -108,6 +124,9 @@ Route::prefix('clinic')->group(function (): void {
 
         // ملفات المرضى والتاريخ المرضي الشامل
         Route::get('patients/{patient}/history', [PatientController::class, 'history']);
+        Route::get('patient-link-requests', [PatientLinkRequestController::class, 'index']);
+        Route::post('patient-link-requests/{linkRequest}/approve', [PatientLinkRequestController::class, 'approve']);
+        Route::post('patient-link-requests/{linkRequest}/reject', [PatientLinkRequestController::class, 'reject']);
         Route::apiResource('patients', PatientController::class)
             ->parameters(['patients' => 'patient']);
 

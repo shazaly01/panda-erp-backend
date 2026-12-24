@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Modules\Clinic\Models;
 
+use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -47,6 +48,11 @@ class DoctorSchedule extends Model
     public function scopeForDay(Builder $query, int $dayOfWeek): Builder
     {
         return $query->where('day_of_week', $dayOfWeek);
+    }
+
+    public function hasEndedOn(string $date): bool
+    {
+        return Carbon::parse($date . ' ' . $this->end_time)->lessThanOrEqualTo(now());
     }
 
     public function dayName(): string

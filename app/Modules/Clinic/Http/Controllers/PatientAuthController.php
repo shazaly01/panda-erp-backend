@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace App\Modules\Clinic\Http\Controllers;
 
 use App\Http\Controllers\Controller;
-use App\Modules\Clinic\Http\Requests\Auth\PatientLoginRequest;
-use App\Modules\Clinic\Http\Requests\Auth\PatientRegisterRequest;
+use App\Modules\Clinic\Http\Requests\Auth\CompletePatientProfileRequest;
+use App\Modules\Clinic\Http\Requests\Auth\RequestPatientOtpRequest;
 use App\Modules\Clinic\Http\Requests\Auth\VerifyPatientOtpRequest;
 use App\Modules\Clinic\Http\Resources\PatientAccountResource;
 use App\Modules\Clinic\Models\PatientAccount;
@@ -16,83 +16,56 @@ use Illuminate\Http\Request;
 
 class PatientAuthController extends Controller
 {
+    private const DEFAULT_DEVICE = 'patient-mobile';
+
     public function __construct(
         private readonly ClinicPatientAuthService $authService
     ) {}
 
-    public function register(PatientRegisterRequest $request): JsonResponse
+    public function requestOtp(RequestPatientOtpRequest $request): JsonResponse
     {
-        $result = $this->authService->register($request->validated());
+        $result = $this->authService->requestOtp($request->validated('phone'));
 
         $payload = [
-            'message'                => 'تم إنشاء الحساب وإرسال رمز التحقق.',
-            'data'                   => new PatientAccountResource($result['account']),
-            'otp_expires_in_seconds' => $result['otp_expires_in_seconds'],
+            'message'                => 'تم إرسال رمز التحقق إلى هاتفك.',
+            'otp_expires_in_seconds' => $result['expires_in_seconds'],
+            'resend_after_seconds'   => $result['resend_after_seconds'],
         ];
 
-        if ($result['debug_otp'] !== null) {
-            $payload['debug_otp'] = $result['debug_otp'];
-        }
-
-        return response()->json($payload, 201);
-    }
-
-    public function verifyOtp(VerifyPatientOtpRequest $request): JsonResponse
-    {
-        $validated = $request->validated();
-
-        $result = $this->authService->verifyOtp(
-            $validated['phone'],
-            $validated['otp'],
-            $validated['device_name'] ?? 'patient-mobile'
-        );
-
-        return response()->json([
-            'message'    => 'تم تفعيل الحساب وتسجيل الدخول بنجاح.',
-            'token'      => $result['token'],
-            'token_type' => 'Bearer',
-            'data'       => new PatientAccountResource($result['account']),
-        ]);
-    }
-
-    public function resendOtp(Request $request): JsonResponse
-    {
-        $validated = $request->validate([
-            'phone' => ['required', 'string', 'max:25'],
-        ], [
-            'phone.required' => 'رقم الهاتف مطلوب.',
-        ]);
-
-        $result = $this->authService->resendOtp($validated['phone']);
-
-        $payload = [
-            'message'                => 'تم إعادة إرسال رمز التحقق بنجاح.',
-            'otp_expires_in_seconds' => $result['otp_expires_in_seconds'],
-        ];
-
-        if ($result['debug_otp'] !== null) {
-            $payload['debug_otp'] = $result['debug_otp'];
+        if ($result['debug_code'] !== null) {
+            $payload['debug_otp'] = $result['debug_code'];
         }
 
         return response()->json($payload);
     }
 
-    public function login(PatientLoginRequest $request): JsonResponse
+    public function verifyOtp(VerifyPatientOtpRequest $request): JsonResponse
     {
-        $validated = $request->validated();
-
-        $result = $this->authService->login(
-            $validated['phone'],
-            $validated['password'],
-            $validated['device_name'] ?? 'patient-mobile'
+        $result = $this->authService->verifyOtp(
+            $request->validated('phone'),
+            $request->validated('otp'),
+            $request->validated('device_name') ?? self::DEFAULT_DEVICE
         );
 
-        return response()->json([
-            'message'    => 'تم تسجيل الدخول بنجاح.',
-            'token'      => $result['token'],
-            'token_type' => 'Bearer',
-            'data'       => new PatientAccountResource($result['account']),
-        ]);
+        if ($result['account'] === null) {
+            return response()->json([
+                'message'               => 'تم التحقق من الرقم، يرجى إكمال بياناتك.',
+                'registration_required' => true,
+                'registration_token'    => $result['registration_token'],
+            ]);
+        }
+
+        return $this->sessionResponse($result, 'تم تسجيل الدخول بنجاح.');
+    }
+
+    public function completeProfile(CompletePatientProfileRequest $request): JsonResponse
+    {
+        $result = $this->authService->completeProfile(
+            $request->validated(),
+            $request->validated('device_name') ?? self::DEFAULT_DEVICE
+        );
+
+        return $this->sessionResponse($result, 'تم إنشاء حسابك بنجاح.', 201);
     }
 
     public function me(Request $request): PatientAccountResource
@@ -113,5 +86,16 @@ class PatientAuthController extends Controller
         return response()->json([
             'message' => 'تم تسجيل الخروج بنجاح.',
         ]);
+    }
+
+    private function sessionResponse(array $result, string $message, int $status = 200): JsonResponse
+    {
+        return response()->json([
+            'message'               => $message,
+            'registration_required' => false,
+            'token'                 => $result['token'],
+            'token_type'            => 'Bearer',
+            'data'                  => new PatientAccountResource($result['account']),
+        ], $status);
     }
 }

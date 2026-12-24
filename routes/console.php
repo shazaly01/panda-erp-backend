@@ -37,3 +37,11 @@ if (config('erp_backup.schedule.enabled', true)) {
         ->runInBackground()
         ->onOneServer();
 }
+
+// إشعارات تطبيق مرضى العيادات: لا تُجدول إلا عند تفعيل التطبيق، وتعمل في الخلفية حتى لا تؤخر بقية المهام
+if (config('clinic.patient_app.enabled')) {
+    Schedule::command('clinic:send-patient-notifications')
+        ->everyMinute()
+        ->withoutOverlapping(5)
+        ->runInBackground();
+}

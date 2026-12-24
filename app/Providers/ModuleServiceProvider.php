@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Providers;
 
 use App\Models\User;
+use App\Modules\Clinic\Console\Commands\SendPatientNotificationsCommand;
 use App\Modules\HR\Console\Commands\RecordAutoAttendanceCommand;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Gate;
@@ -46,6 +47,7 @@ class ModuleServiceProvider extends ServiceProvider
         if ($this->app->runningInConsole()) {
             $this->commands([
                 RecordAutoAttendanceCommand::class,
+                SendPatientNotificationsCommand::class,
             ]);
         }
 

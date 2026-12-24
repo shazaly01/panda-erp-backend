@@ -41,7 +41,7 @@ class AuthServiceProvider extends ServiceProvider
         // هذا الكود يمنح الـ Super Admin صلاحية كاملة على كل شيء
         // يجب أن يأتي بعد registerPolicies
         Gate::before(function ($user, $ability) {
-            return $user->hasRole('Super Admin') ? true : null;
+            return ($user instanceof User && $user->hasRole('Super Admin')) ? true : null;
         });
     }
 }

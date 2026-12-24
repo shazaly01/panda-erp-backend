@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Modules\Clinic\Http\Resources;
 
+use App\Modules\Clinic\Models\PatientAccount;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -27,7 +28,7 @@ class ClinicShiftResource extends JsonResource
             'actual_end_time'      => $this->actual_end_time?->toDateTimeString(),
             'opened_by_user_id'    => $this->opened_by_user_id,
             'closed_by_user_id'    => $this->closed_by_user_id,
-            'notes'                => $this->notes,
+            'notes'                => $this->when(! $request->user() instanceof PatientAccount, $this->notes),
             'visits_count'         => $this->whenCounted('visits'),
             'medical_center'       => new MedicalCenterResource($this->whenLoaded('medicalCenter')),
             'doctor'               => new DoctorResource($this->whenLoaded('doctor')),

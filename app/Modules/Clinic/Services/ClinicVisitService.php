@@ -66,7 +66,8 @@ class ClinicVisitService
                 $doctorId,
                 $visitDate,
                 isset($data['clinic_shift_id']) ? (int) $data['clinic_shift_id'] : null,
-                $actor
+                $actor,
+                isset($data['schedule_id']) ? (int) $data['schedule_id'] : null
             );
 
             $duplicateExists = Visit::where('clinic_shift_id', $shift->id)
@@ -390,6 +391,22 @@ class ClinicVisitService
         });
     }
 
+    /** المريض يلغي قبل تسجيل حضوره فقط؛ بعده يصبح القرار للاستقبال. */
+    public function cancelByPatient(Visit $visit, ?string $reason = null): Visit
+    {
+        return DB::transaction(function () use ($visit, $reason): Visit {
+            $locked = Visit::whereKey($visit->id)->lockForUpdate()->firstOrFail();
+
+            if (! in_array($locked->status, [VisitStatus::BOOKED, VisitStatus::CONFIRMED], true)) {
+                throw ValidationException::withMessages([
+                    'status' => ['لا يمكن إلغاء الموعد بعد تسجيل الحضور، يرجى مراجعة الاستقبال.'],
+                ]);
+            }
+
+            return $this->cancel($locked, $reason);
+        });
+    }
+
     public function reorder(Visit $visit, float $newSortOrder): Visit
     {
         return DB::transaction(function () use ($visit, $newSortOrder): Visit {
@@ -405,7 +422,8 @@ class ClinicVisitService
         int $doctorId,
         string $visitDate,
         ?int $requestedShiftId,
-        User|PatientAccount $actor
+        User|PatientAccount $actor,
+        ?int $requestedScheduleId = null
     ): ClinicShift {
         if ($requestedShiftId !== null) {
             $shift = ClinicShift::whereKey($requestedShiftId)->lockForUpdate()->firstOrFail();
@@ -429,6 +447,13 @@ class ClinicVisitService
             return $shift;
         }
 
+        // قفل الطبيب يمنع حجزين متزامنين من إنشاء ورديتين لنفس الفترة
+        Doctor::whereKey($doctorId)->lockForUpdate()->first();
+
+        if ($requestedScheduleId !== null) {
+            return $this->resolveShiftForSchedule($centerId, $doctorId, $visitDate, $requestedScheduleId, $actor);
+        }
+
         $existingShift = ClinicShift::where('medical_center_id', $centerId)
             ->where('doctor_id', $doctorId)
             ->whereDate('shift_date', $visitDate)
@@ -447,20 +472,13 @@ class ClinicVisitService
             ->where('doctor_id', $doctorId)
             ->forDay($dayOfWeek)
             ->orderBy('start_time')
-            ->first();
+            ->get()
+            // نتجاوز الفترة التي انتهى وقتها أو أُغلقت ورديتها حتى لا تُنشأ لها وردية ثانية
+            ->first(fn (DoctorSchedule $candidate): bool => ! $candidate->hasEndedOn($visitDate)
+                && ! ClinicShift::forSchedule($candidate)->forDate($visitDate)->lockForUpdate()->exists());
 
         if ($schedule) {
-            return ClinicShift::create([
-                'medical_center_id'    => $centerId,
-                'doctor_id'            => $doctorId,
-                'schedule_id'          => $schedule->id,
-                'shift_date'           => $visitDate,
-                'shift_label'          => $schedule->shift_label,
-                'scheduled_start_time' => $schedule->start_time,
-                'scheduled_end_time'   => $schedule->end_time,
-                'status'               => ShiftStatus::SCHEDULED,
-                'opened_by_user_id'    => $actor instanceof User ? $actor->id : null,
-            ]);
+            return $this->createShiftFromSchedule($schedule, $visitDate, $actor);
         }
 
         if ($actor instanceof User) {
@@ -477,6 +495,64 @@ class ClinicVisitService
 
         throw ValidationException::withMessages([
             'visit_date' => ['لا يوجد جدول دوام متاح للطبيب في هذا المركز بالتاريخ المختار.'],
+        ]);
+    }
+
+    /** وردية الفترة التي اختارها المريض أو الموظف: القائمة إن وُجدت، وإلا تُنشأ من جدول الدوام. */
+    protected function resolveShiftForSchedule(
+        int $centerId,
+        int $doctorId,
+        string $visitDate,
+        int $scheduleId,
+        User|PatientAccount $actor
+    ): ClinicShift {
+        $schedule = DoctorSchedule::active()
+            ->whereKey($scheduleId)
+            ->where('medical_center_id', $centerId)
+            ->where('doctor_id', $doctorId)
+            ->forDay(Carbon::parse($visitDate)->dayOfWeek)
+            ->first();
+
+        if (! $schedule) {
+            throw ValidationException::withMessages([
+                'schedule_id' => ['الفترة المختارة غير متاحة لهذا الطبيب في التاريخ المحدد.'],
+            ]);
+        }
+
+        if ($actor instanceof PatientAccount && $schedule->hasEndedOn($visitDate)) {
+            throw ValidationException::withMessages([
+                'schedule_id' => ['انتهت هذه الفترة، يرجى اختيار فترة أخرى.'],
+            ]);
+        }
+
+        $shifts = ClinicShift::forSchedule($schedule)->forDate($visitDate)->orderBy('id')->lockForUpdate()->get();
+        $openShift = $shifts->first(fn (ClinicShift $shift): bool => $shift->status->isAcceptingQueue());
+
+        if ($openShift) {
+            return $openShift;
+        }
+
+        if ($shifts->isNotEmpty()) {
+            throw ValidationException::withMessages([
+                'schedule_id' => ['أُغلقت هذه الفترة ولا تقبل حجوزات جديدة.'],
+            ]);
+        }
+
+        return $this->createShiftFromSchedule($schedule, $visitDate, $actor);
+    }
+
+    protected function createShiftFromSchedule(DoctorSchedule $schedule, string $visitDate, User|PatientAccount $actor): ClinicShift
+    {
+        return ClinicShift::create([
+            'medical_center_id'    => $schedule->medical_center_id,
+            'doctor_id'            => $schedule->doctor_id,
+            'schedule_id'          => $schedule->id,
+            'shift_date'           => $visitDate,
+            'shift_label'          => $schedule->shift_label,
+            'scheduled_start_time' => $schedule->start_time,
+            'scheduled_end_time'   => $schedule->end_time,
+            'status'               => ShiftStatus::SCHEDULED,
+            'opened_by_user_id'    => $actor instanceof User ? $actor->id : null,
         ]);
     }
 

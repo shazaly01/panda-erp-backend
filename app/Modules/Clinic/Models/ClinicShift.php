@@ -64,6 +64,24 @@ class ClinicShift extends Model
         ]);
     }
 
+    /**
+     * ورديات فترة دوام محددة: المرتبطة بها صراحةً، أو المنشأة يدوياً بلا ربط ويتداخل وقتها معها.
+     */
+    public function scopeForSchedule(Builder $query, DoctorSchedule $schedule): Builder
+    {
+        return $query
+            ->where('medical_center_id', $schedule->medical_center_id)
+            ->where('doctor_id', $schedule->doctor_id)
+            ->where(function (Builder $q) use ($schedule): void {
+                $q->where('schedule_id', $schedule->id)
+                    ->orWhere(function (Builder $manual) use ($schedule): void {
+                        $manual->whereNull('schedule_id')
+                            ->where('scheduled_start_time', '<', $schedule->end_time)
+                            ->where('scheduled_end_time', '>', $schedule->start_time);
+                    });
+            });
+    }
+
     public function medicalCenter(): BelongsTo
     {
         return $this->belongsTo(MedicalCenter::class, 'medical_center_id');

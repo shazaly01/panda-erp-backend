@@ -8,7 +8,7 @@ use App\Modules\Clinic\Enums\Gender;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
-class PatientRegisterRequest extends FormRequest
+class CompletePatientProfileRequest extends FormRequest
 {
     public function authorize(): bool
     {
@@ -18,23 +18,21 @@ class PatientRegisterRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'full_name'  => ['required', 'string', 'max:150'],
-            'phone'      => ['required', 'string', 'max:25', Rule::unique('clinic_patient_accounts', 'phone')->whereNotNull('phone_verified_at')->whereNull('deleted_at')],
-            'password'   => ['required', 'string', 'min:6', 'max:100'],
-            'gender'     => ['required', 'string', Rule::enum(Gender::class)],
-            'birth_date' => ['nullable', 'date', 'before_or_equal:today'],
+            'registration_token' => ['required', 'string', 'size:64'],
+            'full_name'          => ['required', 'string', 'max:150'],
+            'gender'             => ['required', 'string', Rule::enum(Gender::class)],
+            'birth_date'         => ['nullable', 'date', 'before_or_equal:today'],
+            'device_name'        => ['nullable', 'string', 'max:100'],
         ];
     }
 
     public function messages(): array
     {
         return [
+            'registration_token.required'             => 'رمز إكمال التسجيل مطلوب.',
+            'registration_token.size'                 => 'رمز إكمال التسجيل غير صالح.',
             'full_name.required'                      => 'الاسم الكامل مطلوب.',
             'full_name.max'                           => 'الاسم الكامل يجب ألا يتجاوز 150 حرفاً.',
-            'phone.required'                          => 'رقم الهاتف مطلوب.',
-            'phone.unique'                            => 'رقم الهاتف مسجل ومفعّل مسبقاً.',
-            'password.required'                       => 'كلمة المرور مطلوبة.',
-            'password.min'                            => 'كلمة المرور يجب أن تتكون من 6 أحرف على الأقل.',
             'gender.required'                         => 'تحديد الجنس مطلوب.',
             'gender.Illuminate\Validation\Rules\Enum' => 'قيمة الجنس غير صالحة.',
             'birth_date.date'                         => 'صيغة تاريخ الميلاد غير صحيحة.',

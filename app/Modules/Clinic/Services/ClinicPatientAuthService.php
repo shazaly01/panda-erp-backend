@@ -7,197 +7,108 @@ namespace App\Modules\Clinic\Services;
 use App\Modules\Clinic\Enums\PatientRelationType;
 use App\Modules\Clinic\Models\Patient;
 use App\Modules\Clinic\Models\PatientAccount;
+use App\Modules\Clinic\Models\PatientDevice;
 use App\Modules\Core\Services\SequenceService;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Laravel\Sanctum\PersonalAccessToken;
 
+/**
+ * دخول المرضى برقم الهاتف ورمز التحقق فقط (بدون كلمة مرور).
+ */
 class ClinicPatientAuthService
 {
-    private const OTP_TTL_MINUTES = 5;
-
     public function __construct(
-        private readonly SequenceService $sequenceService
+        private readonly SequenceService $sequenceService,
+        private readonly PatientOtpService $otpService,
+        private readonly PatientLinkService $linkService
     ) {}
 
-    public function register(array $data): array
+    public function requestOtp(string $phone): array
     {
-        $phone = trim((string) $data['phone']);
+        return $this->otpService->issue($phone);
+    }
+
+    /**
+     * يدخل صاحب الحساب مباشرة، ويعطي الرقم الجديد رمزاً مؤقتاً لإكمال بياناته.
+     *
+     * @return array{account: PatientAccount|null, token: string|null, registration_token: string|null}
+     */
+    public function verifyOtp(string $phone, string $otp, string $deviceName): array
+    {
+        $this->otpService->verify($phone, $otp);
+
+        $account = PatientAccount::withTrashed()->where('phone', $phone)->first();
+
+        if (! $account) {
+            $registrationToken = Str::random(64);
+            Cache::put(
+                $this->registrationKey($registrationToken),
+                $phone,
+                now()->addMinutes((int) config('clinic.patient_app.registration_ttl_minutes'))
+            );
+
+            return ['account' => null, 'token' => null, 'registration_token' => $registrationToken];
+        }
+
+        if ($account->trashed() || ! $account->isActive()) {
+            throw ValidationException::withMessages([
+                'phone' => ['هذا الحساب موقوف حالياً، يرجى التواصل مع الإدارة.'],
+            ]);
+        }
+
+        return $this->openSession($account, $deviceName);
+    }
+
+    /**
+     * @return array{account: PatientAccount, token: string, registration_token: null}
+     */
+    public function completeProfile(array $data, string $deviceName): array
+    {
+        $registrationKey = $this->registrationKey((string) $data['registration_token']);
+        $phone = Cache::get($registrationKey);
+
+        if (! is_string($phone)) {
+            throw ValidationException::withMessages([
+                'registration_token' => ['انتهت مهلة إكمال التسجيل، يرجى طلب رمز تحقق جديد.'],
+            ]);
+        }
 
         $account = DB::transaction(function () use ($data, $phone): PatientAccount {
-            $account = PatientAccount::withTrashed()
-                ->where('phone', $phone)
-                ->first();
-
-            if ($account && $account->trashed()) {
-                $account->restore();
-            }
-
-            if ($account && $account->phone_verified_at !== null) {
+            if (PatientAccount::withTrashed()->where('phone', $phone)->lockForUpdate()->exists()) {
                 throw ValidationException::withMessages([
-                    'phone' => ['رقم الهاتف مسجل ومفعّل مسبقاً.'],
+                    'phone' => ['رقم الهاتف مسجل مسبقاً، يرجى تسجيل الدخول.'],
                 ]);
             }
 
-            if (! $account) {
-                $account = new PatientAccount();
-                $account->phone = $phone;
-            }
+            $account = PatientAccount::create([
+                'full_name' => $data['full_name'],
+                'phone'     => $phone,
+                // الدخول بالرمز فقط: قيمة عشوائية لا يعرفها أحد لأن العمود إلزامي
+                'password'  => Str::random(64),
+                'status'    => 'active',
+            ]);
 
-            $account->full_name = $data['full_name'];
-            $account->password = $data['password'];
-            $account->phone_verified_at = null;
-            $account->status = 'active';
-            $account->save();
+            Patient::create([
+                'patient_account_id' => $account->id,
+                'file_number'        => $this->sequenceService->generateNumber('clinic_patient_file'),
+                'full_name'          => $data['full_name'],
+                'phone'              => $phone,
+                'gender'             => $data['gender'],
+                'birth_date'         => $data['birth_date'] ?? null,
+                'relation_type'      => PatientRelationType::SELF,
+            ]);
 
-            $selfProfile = $account->selfProfile()->withTrashed()->first();
+            $this->linkService->requestForMatchingFiles($account);
 
-            if ($selfProfile && $selfProfile->trashed()) {
-                $selfProfile->restore();
-            }
-
-            if (! $selfProfile) {
-                $fileNumber = $this->sequenceService->generateNumber('clinic_patient_file');
-
-                Patient::create([
-                    'patient_account_id' => $account->id,
-                    'file_number'        => $fileNumber,
-                    'full_name'          => $data['full_name'],
-                    'phone'              => $phone,
-                    'gender'             => $data['gender'],
-                    'birth_date'         => $data['birth_date'] ?? null,
-                    'relation_type'      => PatientRelationType::SELF,
-                ]);
-            } else {
-                $selfProfile->update([
-                    'full_name'  => $data['full_name'],
-                    'phone'      => $phone,
-                    'gender'     => $data['gender'],
-                    'birth_date' => $data['birth_date'] ?? null,
-                ]);
-            }
-
-            return $account->load(['selfProfile', 'patients']);
+            return $account;
         });
 
-        $otp = $this->issueOtp($phone);
+        Cache::forget($registrationKey);
 
-        return [
-            'account'                => $account,
-            'otp_expires_in_seconds' => self::OTP_TTL_MINUTES * 60,
-            'debug_otp'              => app()->isLocal() ? $otp : null,
-        ];
-    }
-
-    public function verifyOtp(string $phone, string $otp, string $deviceName = 'patient-mobile'): array
-    {
-        $phone = trim($phone);
-        $account = PatientAccount::where('phone', $phone)->first();
-
-        if (! $account) {
-            throw ValidationException::withMessages([
-                'phone' => ['لا يوجد حساب مرتبط برقم الهاتف المدخل.'],
-            ]);
-        }
-
-        if (! $account->isActive()) {
-            throw ValidationException::withMessages([
-                'phone' => ['هذا الحساب موقوف حالياً، يرجى التواصل مع الإدارة.'],
-            ]);
-        }
-
-        $cachedHash = Cache::get($this->otpCacheKey($phone));
-
-        if (! is_string($cachedHash) || ! Hash::check($otp, $cachedHash)) {
-            throw ValidationException::withMessages([
-                'otp' => ['رمز التحقق غير صحيح أو منتهي الصلاحية.'],
-            ]);
-        }
-
-        Cache::forget($this->otpCacheKey($phone));
-
-        $account->update([
-            'phone_verified_at' => $account->phone_verified_at ?? now(),
-            'last_login_at'     => now(),
-        ]);
-
-        $token = $account->createToken($deviceName)->plainTextToken;
-
-        return [
-            'account' => $account->fresh(['selfProfile', 'patients']),
-            'token'   => $token,
-        ];
-    }
-
-    public function resendOtp(string $phone): array
-    {
-        $phone = trim($phone);
-        $account = PatientAccount::where('phone', $phone)->first();
-
-        if (! $account) {
-            throw ValidationException::withMessages([
-                'phone' => ['لا يوجد حساب مرتبط برقم الهاتف المدخل.'],
-            ]);
-        }
-
-        if (! $account->isActive()) {
-            throw ValidationException::withMessages([
-                'phone' => ['هذا الحساب موقوف حالياً، يرجى التواصل مع الإدارة.'],
-            ]);
-        }
-
-        if ($account->phone_verified_at !== null) {
-            throw ValidationException::withMessages([
-                'phone' => ['رقم الهاتف مفعّل مسبقاً، يمكنك تسجيل الدخول مباشرة.'],
-            ]);
-        }
-
-        $otp = $this->issueOtp($phone);
-
-        return [
-            'otp_expires_in_seconds' => self::OTP_TTL_MINUTES * 60,
-            'debug_otp'              => app()->isLocal() ? $otp : null,
-        ];
-    }
-
-    public function login(string $phone, string $password, string $deviceName = 'patient-mobile'): array
-    {
-        $phone = trim($phone);
-        $account = PatientAccount::where('phone', $phone)->first();
-
-        if (! $account || ! Hash::check($password, (string) $account->password)) {
-            throw ValidationException::withMessages([
-                'phone' => ['رقم الهاتف أو كلمة المرور غير صحيحة.'],
-            ]);
-        }
-
-        if (! $account->isActive()) {
-            throw ValidationException::withMessages([
-                'phone' => ['هذا الحساب موقوف حالياً، يرجى التواصل مع الإدارة.'],
-            ]);
-        }
-
-        if ($account->phone_verified_at === null) {
-            $this->issueOtp($phone);
-
-            throw ValidationException::withMessages([
-                'phone' => ['لم يتم تفعيل رقم الهاتف بعد، يرجى إدخال رمز التحقق.'],
-            ]);
-        }
-
-        $account->update([
-            'last_login_at' => now(),
-        ]);
-
-        $token = $account->createToken($deviceName)->plainTextToken;
-
-        return [
-            'account' => $account->fresh(['selfProfile', 'patients']),
-            'token'   => $token,
-        ];
+        return $this->openSession($account, $deviceName);
     }
 
     public function logout(PatientAccount $account): void
@@ -205,41 +116,27 @@ class ClinicPatientAuthService
         $token = $account->currentAccessToken();
 
         if ($token instanceof PersonalAccessToken) {
+            PatientDevice::where('access_token_id', $token->id)->delete();
             $token->delete();
         }
     }
 
-    protected function issueOtp(string $phone): string
+    private function openSession(PatientAccount $account, string $deviceName): array
     {
-        $otp = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
-
-        Cache::put(
-            $this->otpCacheKey($phone),
-            Hash::make($otp),
-            now()->addMinutes(self::OTP_TTL_MINUTES)
-        );
-
-        $this->dispatchOtpSms($phone, $otp);
-
-        return $otp;
-    }
-
-    protected function dispatchOtpSms(string $phone, string $otp): void
-    {
-        // =========================================================================
-        // TODO [TECH-DEBT: SMS-GATEWAY]
-        // بوابة الرسائل القصيرة (BrqSMS) مؤجلة حالياً في المرحلة الأولى.
-        // عند تفعيل الخدمة لاحقاً: يتم استبدال السجل أدناه باستدعاء خدمة BrqSMS
-        // لإرسال الرسالة: "رمز التحقق الخاص بك في العيادات هو: {$otp}" إلى {$phone}.
-        // =========================================================================
-        Log::info('[Clinic OTP - SMS Deferred]', [
-            'phone' => $phone,
-            'otp'   => $otp,
+        $account->update([
+            'phone_verified_at' => $account->phone_verified_at ?? now(),
+            'last_login_at'     => now(),
         ]);
+
+        return [
+            'account'            => $account->fresh(['selfProfile', 'patients']),
+            'token'              => $account->createToken($deviceName)->plainTextToken,
+            'registration_token' => null,
+        ];
     }
 
-    protected function otpCacheKey(string $phone): string
+    private function registrationKey(string $token): string
     {
-        return 'clinic:patient_otp:' . md5($phone);
+        return 'clinic:patient_registration:' . hash('sha256', $token);
     }
 }

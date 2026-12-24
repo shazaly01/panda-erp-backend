@@ -11,6 +11,7 @@ use App\Modules\Clinic\Http\Requests\ClinicShift\StoreClinicShiftRequest;
 use App\Modules\Clinic\Http\Requests\ClinicShift\UpdateClinicShiftRequest;
 use App\Modules\Clinic\Http\Resources\ClinicShiftResource;
 use App\Modules\Clinic\Models\ClinicShift;
+use App\Modules\Clinic\Models\Doctor;
 use App\Modules\Clinic\Models\DoctorSchedule;
 use App\Modules\Clinic\Support\ClinicCenterScope;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
@@ -128,13 +129,56 @@ class ClinicShiftController extends Controller
         $data['status'] = ShiftStatus::SCHEDULED;
         $data['opened_by_user_id'] = $request->user()?->id;
 
-        $shift = ClinicShift::create($data);
+        $shift = DB::transaction(function () use ($data): ClinicShift {
+            Doctor::whereKey((int) $data['doctor_id'])->lockForUpdate()->first();
+            $this->ensureNoOpenShiftForSamePeriod($data);
+
+            return ClinicShift::create($data);
+        });
         $shift->load(['medicalCenter', 'doctor.user', 'doctor.specialty', 'schedule']);
 
         return (new ClinicShiftResource($shift))
             ->additional(['message' => 'تم إنشاء وردية العيادة بنجاح.'])
             ->response()
             ->setStatusCode(201);
+    }
+
+    /**
+     * حجوزات تطبيق المرضى تنشئ وردية الفترة مسبقاً، فوجود وردية ثانية يقسم المرضى بين طابورين.
+     */
+    private function ensureNoOpenShiftForSamePeriod(array $data): void
+    {
+        $scheduleId = $data['schedule_id'] ?? null;
+        $start = $data['scheduled_start_time'] ?? null;
+        $end = $data['scheduled_end_time'] ?? null;
+
+        if ($scheduleId === null && ($start === null || $end === null)) {
+            return;
+        }
+
+        $duplicateExists = ClinicShift::open()
+            ->where('medical_center_id', (int) $data['medical_center_id'])
+            ->where('doctor_id', (int) $data['doctor_id'])
+            ->forDate((string) $data['shift_date'])
+            ->where(function ($query) use ($scheduleId, $start, $end): void {
+                if ($scheduleId !== null) {
+                    $query->where('schedule_id', (int) $scheduleId);
+                }
+
+                if ($start !== null && $end !== null) {
+                    $query->orWhere(fn ($overlap) => $overlap
+                        ->where('scheduled_start_time', '<', $end)
+                        ->where('scheduled_end_time', '>', $start));
+                }
+            })
+            ->lockForUpdate()
+            ->exists();
+
+        if ($duplicateExists) {
+            throw ValidationException::withMessages([
+                'schedule_id' => ['توجد وردية مفتوحة لهذا الطبيب في نفس الفترة، يرجى استخدامها بدل إنشاء وردية جديدة.'],
+            ]);
+        }
     }
 
     public function show(ClinicShift $clinicShift): ClinicShiftResource
