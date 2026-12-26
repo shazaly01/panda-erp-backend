@@ -193,15 +193,17 @@ class ProjectSettlementService
 
     /**
      * ما يمنع اعتبار ربح السنة نهائياً لهذا المشروع، أو null
+     *
+     * @param int|null $profit ربح السنة قبل نصيب المشرفين بأصغر وحدة، إن كان محسوباً من قبل
      */
-    public function pendingReason(Project $project, FiscalYear $year): ?string
+    public function pendingReason(Project $project, FiscalYear $year, ?int $profit = null): ?string
     {
         if ((float) $project->supervisors_percent <= 0) {
             return null;
         }
 
         $settlement = $this->approvedByYear($project)[$year->id] ?? null;
-        $profit = $this->profitBeforeSupervisors($project, $year);
+        $profit ??= $this->profitBeforeSupervisors($project, $year);
 
         if ($settlement === null) {
             return $profit !== 0 ? "لم يُحسب نصيب مشرفي مشروع ({$project->costCenter->name}) من ربح {$year->name}." : null;

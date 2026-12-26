@@ -186,6 +186,36 @@ class ProjectSettlementTest extends ShareholdingTestCase
         $this->postJson('/api/shareholding/distributions', ['fiscal_year_id' => $this->year->id])->assertOk()->assertJsonCount(0, 'warnings')->assertJsonPath('data.surplus', 630);
     }
 
+    public function test_year_overview_shows_each_project_result_and_what_is_left_to_do(): void
+    {
+        $transport = $this->project('الترحيل');
+        $market = $this->project('السوبرماركت');
+        $idle = $this->project('المخبز');
+        $this->profit('2025-06-01', 1500, $this->centerOf($transport));
+        $this->loss('2025-06-02', 500, $this->centerOf($transport));
+        $this->loss('2025-07-01', 200, $this->centerOf($market));
+        $this->profit('2025-07-01', 9999);
+
+        $rows = fn (): array => collect($this->getJson("/api/projects/year-overview?fiscal_year_id={$this->year->id}")->assertOk()->json('data'))->keyBy('id')->all();
+
+        $before = $rows();
+        $this->assertEquals([1500, 500, 1000], [$before[$transport]['revenues'], $before[$transport]['expenses'], $before[$transport]['profit']]);
+        $this->assertEquals([0, 200, -200], [$before[$market]['revenues'], $before[$market]['expenses'], $before[$market]['profit']]);
+        $this->assertNotNull($before[$transport]['pending_reason']);
+        $this->assertNull($before[$transport]['settlement']);
+        $this->assertNull($before[$idle]['pending_reason']);
+
+        // نصيب المشرفين يظهر وحده ولا يغيّر ربح المشروع
+        $this->settle($transport)->assertCreated();
+        $after = $rows();
+        $this->assertEquals([1500, 500, 1000], [$after[$transport]['revenues'], $after[$transport]['expenses'], $after[$transport]['profit']]);
+        $this->assertEquals(300, $after[$transport]['settlement']['supervisors_amount']);
+        $this->assertNull($after[$transport]['pending_reason']);
+
+        $this->loss('2025-12-01', 100, $this->centerOf($transport));
+        $this->assertStringContainsString('تغيّر ربح', $rows()[$transport]['pending_reason']);
+    }
+
     public function test_project_with_settlement_is_kept_and_without_it_is_deleted_leaving_its_cost_center(): void
     {
         $used = $this->project('الترحيل');

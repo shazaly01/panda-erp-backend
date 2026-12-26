@@ -167,6 +167,38 @@ class ShareSubscriptionTest extends ShareholdingTestCase
         $this->assertBooksAreRight();
     }
 
+    public function test_quote_matches_what_is_saved_and_writes_nothing(): void
+    {
+        $this->terms();
+        $ahmed = $this->member('أحمد');
+        $quote = fn (array $params) => $this->getJson('/api/shareholding/subscriptions/quote?' . http_build_query($params));
+
+        $new = ['member_id' => $ahmed->id, 'date' => '2025-01-01', 'shares_count' => 10];
+        $quote($new)->assertOk()->assertJsonPath('data.due', 120000)->assertJsonPath('data.remaining_after', 0)->assertJsonPath('data.completes_shares', 10);
+        $quote([...$new, 'amount' => 60000])->assertOk()
+            ->assertJsonPath('data.fee_part', 5000)
+            ->assertJsonPath('data.completed_after', 4)
+            ->assertJsonPath('data.partial_after', 9000)
+            ->assertJsonPath('data.remaining_after', 60000);
+        $quote([...$new, 'amount' => 120001])->assertUnprocessable()->assertJsonValidationErrors('amount');
+        $this->assertDatabaseCount('shr_subscriptions', 0);
+
+        $id = $this->buy($ahmed, 10, '2025-01-01', 60000);
+        $this->assertSame(4, $ahmed->sharesBalance());
+
+        // دفعة ثانية: لا رسوم مرة أخرى، وتُكمل السهم الخامس
+        $quote(['subscription_id' => $id, 'amount' => 2500])->assertOk()
+            ->assertJsonPath('data.due', 60000)
+            ->assertJsonPath('data.fee_part', 0)
+            ->assertJsonPath('data.completes_shares', 1)
+            ->assertJsonPath('data.partial_after', 0);
+        $this->pay($id, 2500, '2025-02-01')->assertOk();
+        $this->assertSame(5, $ahmed->sharesBalance());
+
+        $quote([...$new, 'shares_count' => 1])->assertOk()->assertJsonPath('data.due', 11500);
+        $quote([...$new, 'date' => '2020-01-01'])->assertUnprocessable()->assertJsonValidationErrors('date');
+    }
+
     public function test_unpaid_subscription_can_be_cancelled_and_paid_one_cannot(): void
     {
         $this->terms();

@@ -148,6 +148,6 @@ class ShareholdingReportService
 
     protected function accountBalance(string $key): float
     {
-        return round(-Account::withTrashed()->findOrFail($this->accounting->accountId($key))->getCurrentBalance(), 2);
+        return round(0 - Account::withTrashed()->findOrFail($this->accounting->accountId($key))->getCurrentBalance(), 2);
     }
 }

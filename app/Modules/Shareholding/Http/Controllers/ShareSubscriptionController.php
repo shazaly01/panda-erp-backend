@@ -9,6 +9,7 @@ use App\Modules\Accounting\Http\Controllers\Concerns\ReportsAccountingErrors;
 use App\Modules\Accounting\Models\Voucher;
 use App\Modules\Shareholding\Http\Requests\ImportOpeningSharesRequest;
 use App\Modules\Shareholding\Http\Requests\PaySubscriptionRequest;
+use App\Modules\Shareholding\Http\Requests\QuoteSubscriptionRequest;
 use App\Modules\Shareholding\Http\Requests\StoreSubscriptionRequest;
 use App\Modules\Shareholding\Http\Resources\ShareSubscriptionResource;
 use App\Modules\Shareholding\Models\Member;
@@ -47,6 +48,21 @@ class ShareSubscriptionController extends Controller
             ->paginate(min(max($request->integer('per_page', 15), 1), 100));
 
         return ShareSubscriptionResource::collection($subscriptions);
+    }
+
+    /**
+     * المطلوب وأثر المبلغ المدفوع، دون حفظ
+     */
+    public function quote(QuoteSubscriptionRequest $request): JsonResponse
+    {
+        $this->authorize('viewAny', ShareSubscription::class);
+
+        $data = $request->validated();
+        $amount = isset($data['amount']) ? (float) $data['amount'] : null;
+
+        return response()->json(['data' => isset($data['subscription_id'])
+            ? $this->service->quoteSubscription(ShareSubscription::findOrFail($data['subscription_id']), $amount)
+            : $this->service->quote(Member::findOrFail($data['member_id']), $data['date'], (int) $data['shares_count'], $amount)]);
     }
 
     public function store(StoreSubscriptionRequest $request): JsonResponse
@@ -103,7 +119,7 @@ class ShareSubscriptionController extends Controller
         $subscriptions = $this->accounting(fn () => $this->service->importOpening($data['members'], $data['as_of'], (int) $data['offset_account_id']));
 
         return response()->json([
-            'message' => "تم إدخال أسهم {$subscriptions->count()} مساهم.",
+            'message' => "تم إدخال الأسهم. عدد المساهمين: {$subscriptions->count()}.",
             'data'    => [
                 'members_count' => $subscriptions->count(),
                 'total_paid'    => round((float) $subscriptions->sum('opening_paid'), 2),

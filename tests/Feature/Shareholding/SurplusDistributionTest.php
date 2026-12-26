@@ -33,7 +33,10 @@ class SurplusDistributionTest extends ShareholdingTestCase
         $this->assertBooksAreRight();
 
         // صرف جزئي لأحمد ثم الباقي للجميع بسند واحد
+        $balances = fn () => $this->getJson('/api/shareholding/distributions/dividend-balances')->assertOk();
+        $balances()->assertJsonPath('total', 260000)->assertJsonCount(2, 'data');
         $this->pay(['member_ids' => [$ahmed->id], 'amount' => 30000])->assertCreated();
+        $balances()->assertJsonPath('total', 230000);
         $this->pay([])->assertCreated()->assertJsonPath('voucher.amount', 230000)->assertJsonPath('voucher.members_count', 2);
         $this->pay([])->assertUnprocessable();
         $this->assertSame(0.0, $this->credit('dividends_payable'));

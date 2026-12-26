@@ -25,6 +25,7 @@ Route::prefix('shareholding')
         // المساهمون وأسهمهم
         Route::apiResource('members', MemberController::class);
         Route::apiResource('share-terms', ShareTermsController::class)->only(['index', 'store', 'destroy'])->parameters(['share-terms' => 'share_terms']);
+        Route::get('subscriptions/quote', [ShareSubscriptionController::class, 'quote']);
         Route::post('subscriptions/import-opening', [ShareSubscriptionController::class, 'importOpening']);
         Route::post('subscriptions/{subscription}/pay', [ShareSubscriptionController::class, 'pay']);
         Route::post('subscriptions/{subscription}/cancel', [ShareSubscriptionController::class, 'cancel']);
@@ -42,6 +43,7 @@ Route::prefix('shareholding')
         // توزيع الفائض
         Route::get('policies/templates', [SurplusPolicyController::class, 'templates']);
         Route::apiResource('policies', SurplusPolicyController::class)->only(['index', 'store', 'destroy']);
+        Route::get('distributions/dividend-balances', [SurplusDistributionController::class, 'dividendBalances']);
         Route::post('distributions/pay-dividends', [SurplusDistributionController::class, 'payDividends']);
         Route::post('distributions/{distribution}/approve', [SurplusDistributionController::class, 'approve']);
         Route::post('distributions/{distribution}/cancel', [SurplusDistributionController::class, 'cancel']);

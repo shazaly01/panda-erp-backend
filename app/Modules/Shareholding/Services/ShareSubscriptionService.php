@@ -47,12 +47,7 @@ class ShareSubscriptionService
             $member = Member::query()->lockForUpdate()->findOrFail($data['member_id']);
             $this->assertCanHoldShares($member);
 
-            $terms = ShareTerms::effectiveOn($data['date']);
-            if ($terms === null) {
-                throw ValidationException::withMessages([
-                    'date' => ['لا توجد قيمة سهم معتمدة في هذا التاريخ. سجّل قرار قيمة السهم أولاً.'],
-                ]);
-            }
+            $terms = $this->termsOn($data['date']);
 
             if ($member->left_at && $data['date'] < $member->left_at->toDateString()) {
                 throw ValidationException::withMessages(['date' => ['التاريخ يسبق خروج العضو من عضويته السابقة.']]);
@@ -69,6 +64,60 @@ class ShareSubscriptionService
 
             return $subscription->refresh();
         });
+    }
+
+    /**
+     * المطلوب في شراء جديد قبل حفظه، وأثر المبلغ المدفوع على الأسهم
+     *
+     * @return array<string, float|int>
+     */
+    public function quote(Member $member, string $date, int $shares, ?float $amount = null): array
+    {
+        $this->assertCanHoldShares($member);
+        $terms = $this->termsOn($date);
+        $this->ledger->assertOwnershipLimit($member, $shares, $terms, addsToTotal: true);
+
+        return $this->quoteSubscription(new ShareSubscription([
+            'shares_count' => $shares,
+            'share_value'  => $terms->share_value,
+            'entry_fee'    => $member->owesEntryFee() ? $terms->entry_fee : 0,
+            'shares_paid'  => 0,
+            'fee_paid'     => 0,
+        ]), $amount);
+    }
+
+    /**
+     * المتبقي على اشتراك قائم، وكم سهماً يكتمل إذا دُفع هذا المبلغ
+     *
+     * @return array<string, float|int>
+     */
+    public function quoteSubscription(ShareSubscription $subscription, ?float $amount = null): array
+    {
+        $fee = $subscription->feeRemaining();
+        $due = round($fee + $subscription->sharesRemaining(), 2);
+        $amount = round($amount ?? $due, 2);
+
+        if ($amount > $due) {
+            throw ValidationException::withMessages(['amount' => ['المبلغ أكبر من المتبقي على العضو (' . number_format($due, 2) . ').']]);
+        }
+
+        $value = $this->cents($subscription->share_value);
+        $before = $this->cents($subscription->shares_paid);
+        $after = $before + max(0, $this->cents($amount) - $this->cents($fee));
+
+        return [
+            'share_value'      => (float) $subscription->share_value,
+            'shares_count'     => (int) $subscription->shares_count,
+            'shares_total'     => $subscription->sharesTotal(),
+            'entry_fee'        => (float) $subscription->entry_fee,
+            'due'              => $due,
+            'amount'           => $amount,
+            'fee_part'         => min($amount, $fee),
+            'remaining_after'  => round($due - $amount, 2),
+            'completes_shares' => $value > 0 ? intdiv($after, $value) - intdiv($before, $value) : 0,
+            'completed_after'  => $value > 0 ? intdiv($after, $value) : 0,
+            'partial_after'    => $value > 0 ? ($after % $value) / 100 : 0,
+        ];
     }
 
     /**
@@ -290,6 +339,13 @@ class ShareSubscriptionService
             'status'         => SubscriptionStatus::Open,
             'notes'          => $notes,
             'created_by'     => Auth::id(),
+        ]);
+    }
+
+    protected function termsOn(string $date): ShareTerms
+    {
+        return ShareTerms::effectiveOn($date) ?? throw ValidationException::withMessages([
+            'date' => ['لا توجد قيمة سهم معتمدة في هذا التاريخ. سجّل قرار قيمة السهم أولاً.'],
         ]);
     }
 

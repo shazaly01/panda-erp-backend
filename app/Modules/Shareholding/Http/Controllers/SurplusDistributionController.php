@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace App\Modules\Shareholding\Http\Controllers;
 
 use App\Http\Controllers\Controller;
+use App\Modules\Accounting\Enums\SubledgerType;
 use App\Modules\Accounting\Http\Controllers\Concerns\ReportsAccountingErrors;
 use App\Modules\Accounting\Models\FiscalYear;
 use App\Modules\Accounting\Models\Voucher;
+use App\Modules\Accounting\Services\Subledger\SubledgerService;
 use App\Modules\Shareholding\Enums\DistributionStatus;
 use App\Modules\Shareholding\Http\Requests\ApproveDistributionRequest;
 use App\Modules\Shareholding\Http\Requests\CalculateDistributionRequest;
@@ -99,6 +101,18 @@ class SurplusDistributionController extends Controller
         $distribution->delete();
 
         return response()->json(['message' => 'تم حذف المسودة.']);
+    }
+
+    /**
+     * ما يستحقه كل مساهم الآن من أرباح لم تُصرف
+     */
+    public function dividendBalances(SubledgerService $subledger): JsonResponse
+    {
+        $this->authorize('viewAny', SurplusDistribution::class);
+
+        $trial = $subledger->trialBalance(SubledgerType::MemberDividend);
+
+        return response()->json(['data' => $trial['parties'], 'total' => $trial['total_balance']]);
     }
 
     public function payDividends(PayDividendsRequest $request): JsonResponse
