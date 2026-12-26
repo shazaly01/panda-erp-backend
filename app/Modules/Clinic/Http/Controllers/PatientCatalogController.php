@@ -23,6 +23,9 @@ use Illuminate\Support\Collection;
  */
 class PatientCatalogController extends Controller
 {
+    /** حروف يكتبها الناس بأكثر من شكل: «فاطمه» و«فاطمة»، «اطفال» و«أطفال». */
+    private const LETTER_FORMS = ['أ' => 'ا', 'إ' => 'ا', 'آ' => 'ا', 'ؤ' => 'و', 'ئ' => 'ي', 'ى' => 'ي', 'ة' => 'ه'];
+
     public function __construct(
         private readonly DoctorAvailabilityService $availability
     ) {}
@@ -55,11 +58,11 @@ class PatientCatalogController extends Controller
         }
 
         if ($request->filled('search')) {
-            $term = '%' . addcslashes(trim((string) $request->input('search')), '%_\\') . '%';
+            $term = '%' . addcslashes($this->unifyLetters(trim((string) $request->input('search'))), '%_\\') . '%';
             $query->where(fn (Builder $q) => $q
-                ->whereHas('user', fn ($user) => $user->where('full_name', 'like', $term))
-                ->orWhereHas('specialty', fn ($specialty) => $specialty->where('name', 'like', $term))
-                ->orWhereHas('medicalCenters', fn ($center) => $this->onlyActiveCenters($center)->where('clinic_centers.name', 'like', $term)));
+                ->whereHas('user', fn ($user) => $this->whereLikeUnified($user, 'full_name', $term))
+                ->orWhereHas('specialty', fn ($specialty) => $this->whereLikeUnified($specialty, 'name', $term))
+                ->orWhereHas('medicalCenters', fn ($center) => $this->whereLikeUnified($this->onlyActiveCenters($center), 'clinic_centers.name', $term)));
         }
 
         $doctors = $query->orderBy('id')->paginate(min(max($request->integer('per_page', 15), 1), 50));
@@ -87,6 +90,25 @@ class PatientCatalogController extends Controller
         );
 
         return response()->json(['data' => $slots->get($model->id, collect())->values()]);
+    }
+
+    /** تُوحَّد أشكال الحروف في نص البحث والعمود معاً. */
+    private function whereLikeUnified($query, string $column, string $term)
+    {
+        $expression = $query->getQuery()->getGrammar()->wrap($column);
+        $bindings = [];
+
+        foreach (self::LETTER_FORMS as $form => $plain) {
+            $expression = "REPLACE({$expression}, ?, ?)";
+            array_push($bindings, $form, $plain);
+        }
+
+        return $query->whereRaw("{$expression} LIKE ?", [...$bindings, $term]);
+    }
+
+    private function unifyLetters(string $text): string
+    {
+        return strtr($text, self::LETTER_FORMS);
     }
 
     private function visibleDoctors(?int $centerId = null): Builder

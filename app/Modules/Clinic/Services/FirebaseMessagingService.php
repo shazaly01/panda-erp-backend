@@ -37,7 +37,7 @@ class FirebaseMessagingService
                 ->timeout(8)
                 ->post("https://fcm.googleapis.com/v1/projects/{$credentials['project_id']}/messages:send", [
                     'message' => [
-                        'token'        => $device->fcm_token,
+                        'fid'          => $device->fcm_token,
                         'notification' => ['title' => $title, 'body' => $body],
                         'data'         => array_map('strval', $data),
                         'android'      => ['priority' => 'HIGH', 'ttl' => $ttlSeconds . 's'],

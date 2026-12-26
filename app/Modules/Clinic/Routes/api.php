@@ -48,6 +48,7 @@ Route::prefix('clinic/patient')->middleware(EnsurePatientAppEnabled::class)->gro
         // الجلسة والبيانات الشخصية
         Route::get('auth/me', [PatientAuthController::class, 'me']);
         Route::post('auth/logout', [PatientAuthController::class, 'logout']);
+        Route::delete('auth/account', [PatientAuthController::class, 'destroy']);
         Route::post('devices', [PatientDeviceController::class, 'store']);
 
         // استعراض المراكز الصحية والتخصصات والأطباء وجداول الدوام

@@ -43,6 +43,20 @@ class PatientCatalogTest extends ClinicTestCase
     }
 
     #[Test]
+    public function search_unifies_letter_forms_in_both_directions(): void
+    {
+        $this->doctorUser->update(['full_name' => 'د. رؤى فاطمة الأمين']);
+        $this->doctor->specialty->update(['name' => 'أطفال']);
+        $this->center->update(['name' => 'مركز الشفاء']);
+
+        foreach (['اطفال', 'أطفال', 'إطفال', 'الامين', 'الأمين', 'روى', 'رؤى', 'رؤي', 'فاطمه', 'فاطمة', 'مركز ألشفاء'] as $term) {
+            $this->guest()->getJson(self::URL . '/doctors?search=' . urlencode($term))->assertOk()->assertJsonCount(1, 'data');
+        }
+
+        $this->getJson(self::URL . '/doctors?search=' . urlencode('اسنان'))->assertOk()->assertJsonCount(0, 'data');
+    }
+
+    #[Test]
     public function inactive_doctor_and_center_are_hidden(): void
     {
         $this->doctor->medicalCenters()->updateExistingPivot($this->center->id, ['is_active' => false]);

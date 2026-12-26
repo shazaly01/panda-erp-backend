@@ -50,6 +50,8 @@ return [
         'notifications' => [
             // المسار الكامل لملف حساب خدمة Firebase (خارج المستودع). بدونه لا يُرسل أي إشعار
             'firebase_credentials' => env('CLINIC_FIREBASE_CREDENTIALS'),
+            // رمز هذه العيادة كما هو في قائمة عيادات التطبيق، ليفتح الإشعار العيادة التي أرسلته
+            'clinic_code'          => env('CLINIC_APP_CODE'),
             'near_turn_threshold'  => 2,
             'reminder_hour'        => 18,
         ],

@@ -170,7 +170,8 @@ class PatientNotificationService
         }
 
         [$title, $body, $ttl] = self::MESSAGES[$type];
-        $delivered = $devices->filter(fn (PatientDevice $device): bool => $this->messaging->send($device, $title, $body, ['type' => $type] + $data, $ttl));
+        $data = ['type' => $type] + $data + array_filter(['clinic_code' => config('clinic.patient_app.notifications.clinic_code')]);
+        $delivered = $devices->filter(fn (PatientDevice $device): bool => $this->messaging->send($device, $title, $body, $data, $ttl));
 
         $notification->update([
             'attempts' => $notification->attempts + 1,

@@ -32,7 +32,7 @@ class PatientNotificationTest extends ClinicTestCase
         file_put_contents($this->directory . '/firebase.json', json_encode([
             'project_id' => 'clinic-test', 'client_email' => 'push@clinic-test', 'private_key' => $pem,
         ]));
-        config(['clinic.patient_app.notifications.firebase_credentials' => $this->directory . '/firebase.json']);
+        config(['clinic.patient_app.notifications.firebase_credentials' => $this->directory . '/firebase.json', 'clinic.patient_app.notifications.clinic_code' => null]);
 
         $this->account = $this->account();
         PatientDevice::create(['patient_account_id' => $this->account->id, 'fcm_token' => 'device-1', 'platform' => 'android']);
@@ -60,9 +60,24 @@ class PatientNotificationTest extends ClinicTestCase
         $pushes = $this->pushes();
         $this->assertCount(1, $pushes);
         $this->assertSame(['type' => 'called', 'visit_id' => (string) $visit], $pushes[0]['data']);
-        $this->assertSame('device-1', $pushes[0]['token']);
+        $this->assertSame('device-1', $pushes[0]['fid']);
+        $this->assertArrayNotHasKey('token', $pushes[0], 'Google ترفض تحديد الهاتف بحقلين');
         $this->assertStringNotContainsString('سارة', json_encode($pushes[0], JSON_UNESCAPED_UNICODE));
         $this->assertStringNotContainsString('باطنية', json_encode($pushes[0], JSON_UNESCAPED_UNICODE));
+    }
+
+    #[Test]
+    public function push_names_the_clinic_so_the_app_opens_the_right_one(): void
+    {
+        config(['clinic.patient_app.notifications.clinic_code' => 'NAKHEEL']);
+        $this->fakeFirebase();
+        $visit = $this->visitFor();
+        $this->openShift();
+        $this->staff("visits/{$visit}/call-next", $this->doctorUser);
+
+        $this->sendDue();
+
+        $this->assertSame(['type' => 'called', 'visit_id' => (string) $visit, 'clinic_code' => 'NAKHEEL'], $this->pushes()[0]['data']);
     }
 
     #[Test]

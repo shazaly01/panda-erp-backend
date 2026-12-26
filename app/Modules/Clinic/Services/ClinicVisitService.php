@@ -82,7 +82,7 @@ class ClinicVisitService
 
             if ($duplicateExists) {
                 throw ValidationException::withMessages([
-                    'patient_id' => ['يوجد حجز نشط مسبق لهذا المريض في نفس الوردية.'],
+                    'patient_id' => ['يوجد حجز نشط مسبق لهذا المريض في نفس الفترة.'],
                 ]);
             }
 
@@ -101,7 +101,7 @@ class ClinicVisitService
 
                     if ($activeBookingsCount >= $maxBookings) {
                         throw ValidationException::withMessages([
-                            'clinic_shift_id' => ['اكتمل الحد الأقصى للحجوزات في هذه الوردية.'],
+                            'clinic_shift_id' => ['اكتمل الحد الأقصى للحجوزات في هذه الفترة.'],
                         ]);
                     }
                 }

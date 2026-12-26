@@ -11,6 +11,7 @@ use App\Modules\Clinic\Http\Requests\Auth\VerifyPatientOtpRequest;
 use App\Modules\Clinic\Http\Resources\PatientAccountResource;
 use App\Modules\Clinic\Models\PatientAccount;
 use App\Modules\Clinic\Services\ClinicPatientAuthService;
+use App\Modules\Clinic\Services\PatientAccountDeletionService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -85,6 +86,21 @@ class PatientAuthController extends Controller
 
         return response()->json([
             'message' => 'تم تسجيل الخروج بنجاح.',
+        ]);
+    }
+
+    public function destroy(Request $request, PatientAccountDeletionService $deletionService): JsonResponse
+    {
+        /** @var PatientAccount $account */
+        $account = $request->user();
+
+        // حتى لا يتجاوز الموقوف إيقافه بحذف الحساب ثم التسجيل من جديد
+        abort_unless($account->isActive(), 403, 'هذا الحساب موقوف حالياً، يرجى التواصل مع الإدارة.');
+
+        $deletionService->delete($account);
+
+        return response()->json([
+            'message' => 'تم حذف حسابك نهائياً.',
         ]);
     }
 
