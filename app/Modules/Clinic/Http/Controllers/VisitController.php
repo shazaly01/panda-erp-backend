@@ -33,7 +33,7 @@ class VisitController extends Controller
         $actor = $request->user();
         $query = Visit::query()
             ->with(['medicalCenter', 'shift', 'doctor.user', 'doctor.specialty', 'patient'])
-            ->withCount('medicalRecords');
+            ->withCount(['medicalRecords' => fn ($records) => $records->visibleTo($actor)]);
 
         if ($actor instanceof PatientAccount) {
             $query->where(function ($q) use ($actor): void {
@@ -80,6 +80,10 @@ class VisitController extends Controller
             $query->activeQueue();
         }
 
+        if ($actor instanceof User && $request->boolean('missing_card')) {
+            $query->missingCard();
+        }
+
         if ($request->filled('search')) {
             $term = trim((string) $request->input('search'));
             $query->where(function ($q) use ($term): void {
@@ -123,7 +127,7 @@ class VisitController extends Controller
             ->setStatusCode(201);
     }
 
-    public function show(Visit $visit): VisitResource
+    public function show(Request $request, Visit $visit): VisitResource
     {
         $this->authorize('view', $visit);
 
@@ -133,7 +137,7 @@ class VisitController extends Controller
             'doctor.user',
             'doctor.specialty',
             'patient',
-            'medicalRecords',
+            'medicalRecords' => fn ($records) => $records->visibleTo($request->user()),
         ]);
 
         return new VisitResource($visit);

@@ -53,6 +53,14 @@ class ClinicShiftPolicy
             && ClinicCenterScope::canAccessCenter($user, (int) $clinicShift->medical_center_id);
     }
 
+    /** «التالي» ينهي زيارة ويستدعي أخرى، فيلزمه الصلاحيتان معاً. */
+    public function next(User $user, ClinicShift $clinicShift): bool
+    {
+        return $user->hasPermissionTo('clinic.visits.call_next')
+            && $user->hasPermissionTo('clinic.visits.complete')
+            && ClinicCenterScope::canAccessCenter($user, (int) $clinicShift->medical_center_id);
+    }
+
     public function close(User $user, ClinicShift $clinicShift): bool
     {
         return $user->hasPermissionTo('clinic.shifts.close')

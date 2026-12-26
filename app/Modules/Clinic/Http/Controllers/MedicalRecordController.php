@@ -36,6 +36,7 @@ class MedicalRecordController extends Controller
         $actor = $request->user();
         $query = MedicalRecord::query()
             ->with(['patient', 'visit', 'medicalCenter', 'doctor.user'])
+            ->visibleTo($actor)
             ->orderByDesc('record_date')
             ->orderByDesc('id');
 

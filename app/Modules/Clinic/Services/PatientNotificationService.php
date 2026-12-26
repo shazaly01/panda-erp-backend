@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Modules\Clinic\Services;
 
+use App\Modules\Clinic\Enums\MedicalRecordCategory;
 use App\Modules\Clinic\Enums\RecordUploaderRole;
 use App\Modules\Clinic\Enums\ShiftStatus;
 use App\Modules\Clinic\Enums\VerificationStatus;
@@ -122,6 +123,7 @@ class PatientNotificationService
             ->where('created_at', '>=', now()->subHour())
             ->where('uploader_role', '!=', RecordUploaderRole::PATIENT->value)
             ->where('verification_status', VerificationStatus::APPROVED->value)
+            ->where('category', '!=', MedicalRecordCategory::VISIT_CARD->value)
             ->whereHas('patient.account', fn (Builder $query) => $query->where('status', 'active'))
             ->get()
             ->sum(fn (MedicalRecord $record): int => $this->notify(

@@ -258,6 +258,57 @@ class ClinicVisitService
         });
     }
 
+    /**
+     * «التالي»: ينهي زيارة من في الغرفة ويستدعي أول المنتظرين في خطوة واحدة.
+     * الوردية المتوقفة أو الدور الفارغ: تنتهي الزيارة الحالية فقط.
+     *
+     * @param int|null $expectedCurrentId المريض الذي يراه الموظف في الغرفة؛ اختلافه يعني ضغطة مكررة أو شاشة قديمة
+     * @return array{finished: ?Visit, called: ?Visit}
+     */
+    public function advanceQueue(ClinicShift $shift, ?int $expectedCurrentId): array
+    {
+        return DB::transaction(function () use ($shift, $expectedCurrentId): array {
+            $lockedShift = ClinicShift::whereKey($shift->id)->lockForUpdate()->firstOrFail();
+
+            if ($lockedShift->status === ShiftStatus::CLOSED) {
+                throw ValidationException::withMessages([
+                    'clinic_shift_id' => ['الوردية مغلقة ولا يمكن استدعاء مرضى جدد.'],
+                ]);
+            }
+
+            $current = Visit::where('clinic_shift_id', $lockedShift->id)
+                ->where('status', VisitStatus::IN_CONSULTATION->value)
+                ->lockForUpdate()
+                ->first();
+
+            if ($current?->id !== $expectedCurrentId) {
+                throw ValidationException::withMessages([
+                    'current_visit_id' => ['تغيّر الدور قبل قليل، راجع اسم المريض الموجود في الغرفة ثم أعد المحاولة.'],
+                ]);
+            }
+
+            $isPaused = $lockedShift->status === ShiftStatus::PAUSED;
+            $next = $isPaused ? null : Visit::where('clinic_shift_id', $lockedShift->id)
+                ->whereIn('status', [VisitStatus::WAITING->value, VisitStatus::READY_FOR_REVIEW->value])
+                ->orderedQueue()
+                ->lockForUpdate()
+                ->first();
+
+            if ($current === null && $next === null) {
+                throw ValidationException::withMessages([
+                    'clinic_shift_id' => [$isPaused
+                        ? 'الوردية متوقفة مؤقتاً حالياً، يرجى استئنافها أولاً قبل استدعاء المرضى.'
+                        : 'لا يوجد مرضى في الانتظار.'],
+                ]);
+            }
+
+            return [
+                'finished' => $current ? $this->complete($current) : null,
+                'called'   => $next ? $this->callNext($next) : null,
+            ];
+        }, 3);
+    }
+
     public function sendToLab(Visit $visit, ?string $doctorNotes = null): Visit
     {
         return DB::transaction(function () use ($visit, $doctorNotes): Visit {
@@ -313,6 +364,7 @@ class ClinicVisitService
             $allowed = [
                 VisitStatus::WAITING,
                 VisitStatus::READY_FOR_REVIEW,
+                VisitStatus::IN_CONSULTATION,
             ];
 
             if (! in_array($locked->status, $allowed, true)) {
@@ -321,9 +373,16 @@ class ClinicVisitService
                 ]);
             }
 
-            $locked->update([
+            $updates = [
                 'status' => VisitStatus::SKIPPED_LATE,
-            ]);
+            ];
+
+            // نودي عليه ولم يدخل: وقت الدخول لم يحدث، وبقاؤه يفسد تقدير الانتظار لمن بعده
+            if ($locked->status === VisitStatus::IN_CONSULTATION) {
+                $updates['entered_at'] = null;
+            }
+
+            $locked->update($updates);
 
             return $locked->fresh(['medicalCenter', 'shift', 'doctor.user', 'patient']);
         });

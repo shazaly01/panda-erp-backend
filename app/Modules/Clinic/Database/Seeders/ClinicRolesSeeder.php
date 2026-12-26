@@ -72,6 +72,10 @@ class ClinicRolesSeeder extends Seeder
             'clinic.visits.update',
             'clinic.visits.cancel',
             'clinic.visits.check_in',
+            // الدور يعمل بالاستقبال وحده حتى إن لم يستخدم الطبيب النظام
+            'clinic.visits.call_next',
+            'clinic.visits.send_to_lab',
+            'clinic.visits.complete',
             'clinic.medical_records.view',
             'clinic.medical_records.create',
             'clinic.medical_records.download',

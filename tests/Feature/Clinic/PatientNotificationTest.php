@@ -165,6 +165,11 @@ class PatientNotificationTest extends ClinicTestCase
                 'uploader_role' => $role, 'verification_status' => $status,
             ]);
         }
+        // كرت الزيارة لا يراه المريض، فلا يُعلَن عنه
+        MedicalRecord::create([
+            'patient_id' => $patient->id, 'category' => 'visit_card', 'title' => 'كرت الزيارة', 'record_date' => self::TODAY, 'file_path' => 'x/card.jpg',
+            'uploader_role' => 'reception', 'verification_status' => 'approved',
+        ]);
 
         $this->sendDue();
 

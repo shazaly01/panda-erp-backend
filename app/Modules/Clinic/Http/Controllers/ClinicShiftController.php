@@ -7,12 +7,15 @@ namespace App\Modules\Clinic\Http\Controllers;
 use App\Http\Controllers\Controller;
 use App\Modules\Clinic\Enums\ShiftStatus;
 use App\Modules\Clinic\Enums\VisitStatus;
+use App\Modules\Clinic\Http\Requests\ClinicShift\NextPatientRequest;
 use App\Modules\Clinic\Http\Requests\ClinicShift\StoreClinicShiftRequest;
 use App\Modules\Clinic\Http\Requests\ClinicShift\UpdateClinicShiftRequest;
 use App\Modules\Clinic\Http\Resources\ClinicShiftResource;
+use App\Modules\Clinic\Http\Resources\VisitResource;
 use App\Modules\Clinic\Models\ClinicShift;
 use App\Modules\Clinic\Models\Doctor;
 use App\Modules\Clinic\Models\DoctorSchedule;
+use App\Modules\Clinic\Services\ClinicVisitService;
 use App\Modules\Clinic\Support\ClinicCenterScope;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Http\JsonResponse;
@@ -291,6 +294,21 @@ class ClinicShiftController extends Controller
 
         return (new ClinicShiftResource($updatedShift))
             ->additional(['message' => 'تم إيقاف وردية العيادة مؤقتاً بنجاح.']);
+    }
+
+    public function next(NextPatientRequest $request, ClinicShift $clinicShift, ClinicVisitService $visitService): JsonResponse
+    {
+        $this->authorize('next', $clinicShift);
+
+        ['finished' => $finished, 'called' => $called] = $visitService->advanceQueue($clinicShift, $request->currentVisitId());
+
+        return response()->json([
+            'message' => $called ? 'تم استدعاء المريض التالي للدخول.' : 'تم إنهاء زيارة المريض الحالي.',
+            'data'    => [
+                'finished' => $finished ? new VisitResource($finished) : null,
+                'called'   => $called ? new VisitResource($called) : null,
+            ],
+        ]);
     }
 
     public function close(Request $request, ClinicShift $clinicShift): ClinicShiftResource

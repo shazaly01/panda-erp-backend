@@ -134,6 +134,7 @@ Route::prefix('clinic')->group(function (): void {
         // ورديات العيادات اليومية
         Route::post('shifts/{clinicShift}/open', [ClinicShiftController::class, 'open']);
         Route::post('shifts/{clinicShift}/pause', [ClinicShiftController::class, 'pause']);
+        Route::post('shifts/{clinicShift}/next', [ClinicShiftController::class, 'next']);
         Route::post('shifts/{clinicShift}/close', [ClinicShiftController::class, 'close']);
         Route::apiResource('shifts', ClinicShiftController::class)
             ->except(['destroy'])

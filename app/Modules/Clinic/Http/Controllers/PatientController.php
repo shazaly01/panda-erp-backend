@@ -35,7 +35,7 @@ class PatientController extends Controller
 
         $actor = $request->user();
         $query = Patient::query()
-            ->withCount(['visits', 'medicalRecords'])
+            ->withCount(['visits', 'medicalRecords' => fn ($records) => $records->visibleTo($actor)])
             ->latest('id');
 
         if ($actor instanceof PatientAccount) {
@@ -107,27 +107,30 @@ class PatientController extends Controller
             ->setStatusCode(201);
     }
 
-    public function show(Patient $patient): PatientResource
+    public function show(Request $request, Patient $patient): PatientResource
     {
         $this->authorize('view', $patient);
 
-        $patient->loadCount(['visits', 'medicalRecords']);
+        $actor = $request->user();
+        $patient->loadCount(['visits', 'medicalRecords' => fn ($records) => $records->visibleTo($actor)]);
 
         return new PatientResource($patient);
     }
 
-    public function history(Patient $patient): PatientHistoryResource
+    public function history(Request $request, Patient $patient): PatientHistoryResource
     {
         $this->authorize('view', $patient);
 
+        $actor = $request->user();
         $patient->load([
-            'visits' => function ($query): void {
-                $query->with(['medicalCenter', 'doctor.user', 'doctor.specialty', 'medicalRecords'])
+            'visits' => function ($query) use ($actor): void {
+                $query->with(['medicalCenter', 'doctor.user', 'doctor.specialty', 'medicalRecords' => fn ($records) => $records->visibleTo($actor)])
                     ->orderByDesc('visit_date')
                     ->orderByDesc('id');
             },
-            'medicalRecords' => function ($query): void {
+            'medicalRecords' => function ($query) use ($actor): void {
                 $query->with(['medicalCenter', 'doctor.user', 'visit'])
+                    ->visibleTo($actor)
                     ->orderByDesc('record_date')
                     ->orderByDesc('id');
             },

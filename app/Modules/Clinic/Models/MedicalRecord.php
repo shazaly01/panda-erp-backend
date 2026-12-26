@@ -72,6 +72,14 @@ class MedicalRecord extends Model
         return $query->where('category', $value);
     }
 
+    /** المريض لا يرى صورة كرت الزيارة، والطاقم يرى كل المستندات. */
+    public function scopeVisibleTo(Builder $query, User|PatientAccount|null $actor): Builder
+    {
+        return $actor instanceof PatientAccount
+            ? $query->where('category', '!=', MedicalRecordCategory::VISIT_CARD->value)
+            : $query;
+    }
+
     public function patient(): BelongsTo
     {
         return $this->belongsTo(Patient::class, 'patient_id');

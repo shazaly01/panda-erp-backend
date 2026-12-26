@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Clinic\Policies;
 
 use App\Models\User;
+use App\Modules\Clinic\Enums\MedicalRecordCategory;
 use App\Modules\Clinic\Enums\VerificationStatus;
 use App\Modules\Clinic\Models\MedicalRecord;
 use App\Modules\Clinic\Models\PatientAccount;
@@ -87,6 +88,10 @@ class MedicalRecordPolicy
 
     protected function ownsRecord(PatientAccount $account, MedicalRecord $medicalRecord): bool
     {
+        if ($medicalRecord->category === MedicalRecordCategory::VISIT_CARD) {
+            return false;
+        }
+
         if ((int) $medicalRecord->uploaded_by_account_id === (int) $account->id) {
             return true;
         }

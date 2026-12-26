@@ -12,6 +12,9 @@ enum MedicalRecordCategory: string
     case REPORT = 'report';
     case OTHER = 'other';
 
+    /** صورة الكرت الذي يكتبه الطبيب بخط يده. للطاقم فقط لأنها قد تحوي ملاحظاته الخاصة. */
+    case VISIT_CARD = 'visit_card';
+
     public function label(): string
     {
         return match ($this) {
@@ -20,6 +23,7 @@ enum MedicalRecordCategory: string
             self::RADIOLOGY => 'أشعة / تصوير طبي',
             self::REPORT => 'تقرير طبي',
             self::OTHER => 'مرفق آخر',
+            self::VISIT_CARD => 'كرت الزيارة',
         };
     }
 }

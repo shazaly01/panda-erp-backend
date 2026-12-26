@@ -6,6 +6,7 @@ namespace App\Modules\Clinic\Models;
 
 use App\Models\User;
 use App\Modules\Clinic\Enums\BookingSource;
+use App\Modules\Clinic\Enums\MedicalRecordCategory;
 use App\Modules\Clinic\Enums\VisitStatus;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -80,6 +81,14 @@ class Visit extends Model
             VisitStatus::PENDING_LAB->value,
             VisitStatus::READY_FOR_REVIEW->value,
         ]);
+    }
+
+    /** زيارات انتهت دون صورة كرت. ما كتب الطبيب تشخيصه في النظام لا يحتاج إلى كرت. */
+    public function scopeMissingCard(Builder $query): Builder
+    {
+        return $query->where('status', VisitStatus::COMPLETED->value)
+            ->where(fn (Builder $q) => $q->whereNull('diagnosis')->orWhere('diagnosis', ''))
+            ->whereDoesntHave('medicalRecords', fn (Builder $q) => $q->where('category', MedicalRecordCategory::VISIT_CARD->value));
     }
 
     public function medicalCenter(): BelongsTo
