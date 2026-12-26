@@ -29,9 +29,10 @@ class SubledgerService
      * أرصدة مجموعة أطراف في استعلام واحد (لنتائج البحث والقوائم)
      *
      * @param array<int, int|string> $partyIds
+     * @param string|null $partyClass فئة الطرف للأدوار التي تقبل أكثر من فئة (الافتراضي الفئة الأساسية للدور)
      * @return array<int, float> [party_id => balance]
      */
-    public function balances(SubledgerType $role, array $partyIds, ?string $asOfDate = null): array
+    public function balances(SubledgerType $role, array $partyIds, ?string $asOfDate = null, ?string $partyClass = null): array
     {
         $accountIds = $this->accountIdsFor($role);
 
@@ -40,7 +41,7 @@ class SubledgerService
         }
 
         $rows = $this->postedLines($accountIds, $asOfDate)
-            ->where('journal_entry_details.party_type', $role->partyClass())
+            ->where('journal_entry_details.party_type', $partyClass ?? $role->partyClass())
             ->whereIn('journal_entry_details.party_id', array_map('strval', $partyIds))
             ->groupBy('journal_entry_details.party_id')
             ->selectRaw('journal_entry_details.party_id, SUM(journal_entry_details.debit) as total_debit, SUM(journal_entry_details.credit) as total_credit')
@@ -78,18 +79,20 @@ class SubledgerService
                 ->selectRaw('journal_entry_details.party_type, journal_entry_details.party_id, SUM(journal_entry_details.debit) as total_debit, SUM(journal_entry_details.credit) as total_credit')
                 ->get();
 
-            $partyClass = $role->partyClass();
-            $ids = $rows->where('party_type', $partyClass)->pluck('party_id')->map(fn ($id): int => (int) $id)->all();
-            $models = empty($ids) ? collect() : $partyClass::query()
-                ->when(method_exists($partyClass, 'bootSoftDeletes'), fn ($q) => $q->withTrashed())
-                ->whereIn('id', $ids)
-                ->get()
-                ->keyBy('id');
+            $models = [];
+            foreach ($role->partyClasses() as $partyClass) {
+                $ids = $rows->where('party_type', $partyClass)->pluck('party_id')->map(fn ($id): int => (int) $id)->all();
+                $models[$partyClass] = empty($ids) ? collect() : $partyClass::query()
+                    ->when(method_exists($partyClass, 'bootSoftDeletes'), fn ($q) => $q->withTrashed())
+                    ->whereIn('id', $ids)
+                    ->get()
+                    ->keyBy('id');
+            }
 
             foreach ($rows as $row) {
                 $balance = $this->signed((float) $row->total_debit, (float) $row->total_credit, $nature);
 
-                if ($row->party_type === null || $row->party_type !== $partyClass) {
+                if ($row->party_type === null || !isset($models[$row->party_type])) {
                     $unassigned = round($unassigned + $balance, 4);
                     continue;
                 }
@@ -98,11 +101,11 @@ class SubledgerService
                     continue;
                 }
 
-                $model = $models->get((int) $row->party_id);
+                $model = $models[$row->party_type]->get((int) $row->party_id);
                 $display = $model ? PartyRegistry::describe($model) : ['name' => "#{$row->party_id}", 'code' => (string) $row->party_id];
 
                 $parties[] = [
-                    'party_type'   => PartyRegistry::keyOf($partyClass),
+                    'party_type'   => PartyRegistry::keyOf($row->party_type),
                     'party_id'     => (int) $row->party_id,
                     'code'         => $display['code'],
                     'name'         => $display['name'],

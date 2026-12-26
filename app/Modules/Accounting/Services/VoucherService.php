@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Modules\Accounting\Services;
 
+use App\Modules\Accounting\Contracts\VoucherSettleable;
 use App\Modules\Accounting\Enums\EntryStatus;
 use App\Modules\Accounting\Enums\VoucherStatus;
 use App\Modules\Accounting\Enums\VoucherType;
@@ -150,6 +151,9 @@ class VoucherService
                 );
             }
 
+            // المستندات المسددة بالسطور الحالية تُعاد تسويتها بعد الحفظ حتى لو أزيلت من السند
+            $settleables = $wasPosted ? $this->settleableDocuments($voucher) : [];
+
             // عكس تسوية الفواتير المرجعية القديمة قبل استبدال السطور إذا كان السند مرحلاً
             if ($wasPosted) {
                 $this->reverseReferencedDocuments($voucher);
@@ -193,6 +197,7 @@ class VoucherService
             if ($wasPosted) {
                 $this->syncPostedJournalEntry($voucher);
                 $this->settleReferencedDocuments($voucher);
+                $this->refreshSettleables($settleables + $this->settleableDocuments($voucher));
             }
 
             return $voucher->refresh();
@@ -233,6 +238,8 @@ class VoucherService
                 'posted_at' => Carbon::now(),
             ]);
 
+            $this->refreshSettleables($this->settleableDocuments($voucher));
+
             return $voucher->refresh();
         });
     }
@@ -260,6 +267,8 @@ class VoucherService
                 'posted_at' => null,
             ]);
 
+            $this->refreshSettleables($this->settleableDocuments($voucher));
+
             return $voucher->refresh();
         });
     }
@@ -270,6 +279,8 @@ class VoucherService
     public function deleteVoucher(Voucher $voucher): void
     {
         DB::transaction(function () use ($voucher): void {
+            $settleables = $voucher->isPosted() ? $this->settleableDocuments($voucher) : [];
+
             if ($voucher->isPosted()) {
                 $this->reverseReferencedDocuments($voucher);
                 $this->deleteLinkedJournalEntries($voucher);
@@ -277,6 +288,8 @@ class VoucherService
 
             $voucher->details()->delete();
             $voucher->delete();
+
+            $this->refreshSettleables($settleables);
         });
     }
 
@@ -635,6 +648,35 @@ class VoucherService
             }
 
             $settlement->forceDelete();
+        }
+    }
+
+    /**
+     * المستندات المشار إليها في سطور السند التي تعيد احتساب المسدد منها بنفسها (مثل اشتراكات الأسهم)
+     *
+     * @return array<string, VoucherSettleable>
+     */
+    protected function settleableDocuments(Voucher $voucher): array
+    {
+        $voucher->loadMissing('details.reference');
+
+        $documents = [];
+        foreach ($voucher->details as $detail) {
+            if ($detail->reference_type && $detail->reference_id && $detail->reference instanceof VoucherSettleable) {
+                $documents["{$detail->reference_type}#{$detail->reference_id}"] = $detail->reference;
+            }
+        }
+
+        return $documents;
+    }
+
+    /**
+     * @param array<string, VoucherSettleable> $documents
+     */
+    protected function refreshSettleables(array $documents): void
+    {
+        foreach ($documents as $document) {
+            $document->refreshVoucherSettlement();
         }
     }
 

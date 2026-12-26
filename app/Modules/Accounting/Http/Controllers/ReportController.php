@@ -29,6 +29,7 @@ class ReportController extends Controller
         'supplier' => ['party' => 'partner', 'roles' => ['payable']],
         'partner'  => ['party' => 'partner', 'roles' => ['receivable', 'payable']],
         'employee' => ['party' => 'employee', 'roles' => ['employee_advance']],
+        'member'   => ['party' => 'member', 'roles' => ['share_capital', 'share_redemption', 'member_dividend']],
     ];
 
     public function __construct(
@@ -69,7 +70,7 @@ class ReportController extends Controller
         $validated = $request->validate([
             'from_date'      => ['required', 'date'],
             'to_date'        => ['required', 'date', 'after_or_equal:from_date'],
-            'target_type'    => ['required', 'string', 'in:account,box,bank,customer,supplier,partner,employee'],
+            'target_type'    => ['required', 'string', 'in:account,box,bank,customer,supplier,partner,employee,member'],
             'target_id'      => ['required', 'integer'],
             'cost_center_id' => ['nullable', 'integer', 'exists:cost_centers,id'],
             'include_drafts' => ['nullable', 'boolean'], // [جديد] استقبال حقل تضمين المسودات

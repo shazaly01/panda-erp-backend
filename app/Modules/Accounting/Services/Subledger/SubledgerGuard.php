@@ -46,7 +46,7 @@ class SubledgerGuard
         }
 
         $accountLabel = "{$account->code} - {$account->name}";
-        $expectedClass = $role->partyClass();
+        $expectedClasses = $role->partyClasses();
 
         if ($line->party_type === null || $line->party_id === null || $line->party_id === '') {
             throw ValidationException::withMessages([
@@ -54,7 +54,7 @@ class SubledgerGuard
             ]);
         }
 
-        if ($line->party_type !== $expectedClass) {
+        if (!in_array($line->party_type, $expectedClasses, true)) {
             throw ValidationException::withMessages([
                 'party' => ["نوع الطرف المحدد لا يتوافق مع الحساب ({$accountLabel}) المخصص لـ{$role->label()}."],
             ]);

@@ -127,7 +127,9 @@ class AccountStatementService
             ]);
         }
 
-        $nature = count($roles) === 1 ? $roles[0]->nature() : AccountNature::Debit;
+        // أدوار بطبيعة واحدة تُعرض بطبيعتها، والمختلطة (عميل ومورد) بصافي مدين
+        $natures = array_unique(array_map(fn (SubledgerType $role): string => $role->nature()->value, $roles));
+        $nature = count($natures) === 1 ? $roles[0]->nature() : AccountNature::Debit;
         $display = PartyRegistry::describe($party);
 
         $report = $this->buildStatement([

@@ -14,6 +14,8 @@ enum EntrySource: string
     case OpeningBalance = 'opening';        // قيد افتتاحي (رصيد بداية المدة)
     case Payment = 'payment';               // قيد آلي من سند صرف
     case Receipt = 'receipt';               // قيد آلي من سند قبض
+    case Shareholding = 'shareholding';     // قيد آلي من المساهمين وتوزيع الأرباح
+    case Projects = 'projects';             // قيد آلي من تصفية المشاريع
 
     public function label(): string
     {
@@ -26,6 +28,8 @@ enum EntrySource: string
             self::OpeningBalance => 'رصيد افتتاحي',
             self::Payment => 'سند صرف',
             self::Receipt => 'سند قبض',
+            self::Shareholding => 'المساهمون والأرباح',
+            self::Projects => 'المشاريع',
         };
     }
 }

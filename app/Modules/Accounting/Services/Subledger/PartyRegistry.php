@@ -9,6 +9,7 @@ use App\Modules\Accounting\Models\Box;
 use App\Modules\Core\Models\Partner;
 use App\Modules\HR\Models\Employee;
 use App\Modules\Inventory\Models\Warehouse;
+use App\Modules\Shareholding\Models\Member;
 use Illuminate\Database\Eloquent\Model;
 
 /**
@@ -26,6 +27,7 @@ final class PartyRegistry
         'box'       => Box::class,
         'bank'      => BankAccount::class,
         'warehouse' => Warehouse::class,
+        'member'    => Member::class,
     ];
 
     /**
@@ -93,6 +95,7 @@ final class PartyRegistry
             $party instanceof Box         => ['name' => (string) $party->name, 'code' => (string) $party->id],
             $party instanceof BankAccount => ['name' => trim("{$party->bank_name} - {$party->account_name}", ' -'), 'code' => (string) $party->account_number],
             $party instanceof Warehouse   => ['name' => (string) $party->name, 'code' => (string) $party->code],
+            $party instanceof Member      => ['name' => (string) $party->name, 'code' => (string) $party->member_number],
             default                       => ['name' => (string) ($party->name ?? $party->getKey()), 'code' => (string) $party->getKey()],
         };
     }

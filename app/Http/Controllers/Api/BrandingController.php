@@ -19,7 +19,11 @@ class BrandingController extends Controller
             'logo_full_url' => asset(config('branding.logo_full')),
             'logo_mini_url' => asset(config('branding.logo_mini')),
             'favicon_url' => asset(config('branding.favicon')),
-            'hidden_modules' => config('branding.hidden_modules', []),
+            'hidden_modules' => array_values(array_unique([
+                ...config('branding.hidden_modules', []),
+                // الموديولات الاختيارية تختفي من الواجهة ما لم تُفعَّل عند العميل
+                ...array_filter(['shareholding', 'projects'], fn (string $module): bool => ! config("{$module}.enabled")),
+            ])),
         ];
 
         return BrandingResource::make($brandingData);

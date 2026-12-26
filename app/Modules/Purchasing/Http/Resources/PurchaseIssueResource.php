@@ -27,6 +27,12 @@ class PurchaseIssueResource extends JsonResource
                 'id' => $this->department->id,
                 'name' => $this->department->name,
             ]),
+            'cost_center_id' => $this->cost_center_id,
+            'cost_center' => $this->whenLoaded('costCenter', fn () => $this->costCenter ? [
+                'id' => $this->costCenter->id,
+                'name' => $this->costCenter->name,
+            ] : null),
+            'journal_entry_id' => $this->journal_entry_id,
             'recipient_id' => $this->recipient_id,
             'recipient' => $this->whenLoaded('recipient', fn () => [
                 'id' => $this->recipient->id,

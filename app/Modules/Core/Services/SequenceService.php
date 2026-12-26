@@ -60,7 +60,7 @@ class SequenceService
             }
 
             if ($shouldReset) {
-                $nextValue = 1;
+                $nextValue = $this->switchPeriod($sequence, $targetDate);
                 DB::table('sequences')->where('id', $sequence->id)->update([
                     'current_year'  => $targetDate->year,
                     'current_month' => $targetDate->month,
@@ -109,5 +109,32 @@ class SequenceService
 
             return $format;
         });
+    }
+
+    /**
+     * الانتقال من الفترة الجارية (سنة أو شهر) إلى فترة المستند: يُحفظ عدّاد الأولى ويُكمل عدّاد الثانية من حيث وقف،
+     * فلا يتكرر رقم عند تسجيل مستند بتاريخ أقدم ثم العودة. الفترة التي لم يُسجَّل فيها شيء تبدأ من 1.
+     * يُستدعى وصف التسلسل مقفول، فلا يتنازع عليه طلبان.
+     */
+    private function switchPeriod(object $sequence, Carbon $targetDate): int
+    {
+        $periodKey = fn (int $year, int $month): string => $sequence->reset_frequency === 'monthly'
+            ? sprintf('%04d-%02d', $year, $month)
+            : sprintf('%04d', $year);
+
+        $now = Carbon::now();
+
+        DB::table('sequence_counters')->upsert([
+            'sequence_id' => $sequence->id,
+            'period'      => $periodKey((int) $sequence->current_year, (int) $sequence->current_month),
+            'next_value'  => (int) $sequence->next_value,
+            'created_at'  => $now,
+            'updated_at'  => $now,
+        ], ['sequence_id', 'period'], ['next_value', 'updated_at']);
+
+        return (int) (DB::table('sequence_counters')
+            ->where('sequence_id', $sequence->id)
+            ->where('period', $periodKey($targetDate->year, $targetDate->month))
+            ->value('next_value') ?? 1);
     }
 }

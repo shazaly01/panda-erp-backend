@@ -306,7 +306,8 @@ class PurchaseBillService
 
             // 4. إذا كانت الفاتورة مرحلة: إعادة تطبيق أثر المخزون وأوامر الشراء والقيد المحاسبي
             if ($isPosted) {
-                $bill->loadMissing('items');
+                // إعادة قراءة البنود والمورد: النسخة المحمّلة قبل التعديل تحمل الكميات والأسعار القديمة
+                $bill->load(['items', 'supplier']);
                 $isDirectInventoryPurchase = ! empty($bill->warehouse_id) && empty($bill->receipt_id);
 
                 if ($isDirectInventoryPurchase) {

@@ -23,7 +23,8 @@ use RuntimeException;
 class PurchaseIssueService
 {
     public function __construct(
-        protected readonly StockMovementService $stockMovementService
+        protected readonly StockMovementService $stockMovementService,
+        protected readonly IssueCostingService $costing
     ) {}
 
     public function paginate(array $filters = [], int $perPage = 15): LengthAwarePaginator
@@ -83,6 +84,7 @@ class PurchaseIssueService
             'warehouse',
             'requisition',
             'department',
+            'costCenter',
             'recipient',
             'issuer',
             'creator',
@@ -105,6 +107,7 @@ class PurchaseIssueService
                 'requisition_id' => $data['requisition_id'] ?? null,
                 'warehouse_id'   => $data['warehouse_id'],
                 'department_id'  => $data['department_id'] ?? null,
+                'cost_center_id' => $data['cost_center_id'] ?? null,
                 'recipient_id'   => $data['recipient_id'] ?? null,
                 'issue_date'     => $data['issue_date'] ?? Carbon::now()->toDateString(),
                 'status'         => IssueStatus::DRAFT,
@@ -201,6 +204,7 @@ class PurchaseIssueService
                 'requisition_id' => array_key_exists('requisition_id', $data) ? $data['requisition_id'] : $issue->requisition_id,
                 'warehouse_id'   => $data['warehouse_id'] ?? $issue->warehouse_id,
                 'department_id'  => array_key_exists('department_id', $data) ? $data['department_id'] : $issue->department_id,
+                'cost_center_id' => array_key_exists('cost_center_id', $data) ? $data['cost_center_id'] : $issue->cost_center_id,
                 'recipient_id'   => array_key_exists('recipient_id', $data) ? $data['recipient_id'] : $issue->recipient_id,
                 'issue_date'     => $data['issue_date'] ?? $issue->issue_date,
                 'notes'          => array_key_exists('notes', $data) ? $data['notes'] : $issue->notes,
@@ -273,7 +277,9 @@ class PurchaseIssueService
 
             // 4. إذا كان الإذن في حالة منصرف: إعادة تسجيل حركة المخزون وتحديث طلبات الاحتياج والأرقام التسلسلية
             if ($isIssued) {
-                $issue->loadMissing(['items.productUnit', 'items.serials.serial']);
+                // إعادة قراءة البنود: النسخة المحمّلة في الخطوة 1 تحمل الكميات قبل التعديل
+                $issue->load(['items.productUnit', 'items.serials.serial']);
+                $this->costing->fillMissingCosts($issue);
 
                 foreach ($issue->items as $item) {
                     $this->applyItemIssueInventoryEffects($issue, $item, $userId);
@@ -286,6 +292,8 @@ class PurchaseIssueService
                         );
                     }
                 }
+
+                $this->costing->syncEntry($issue);
 
                 if ($oldRequisitionId && $oldRequisitionId !== $issue->requisition_id) {
                     $this->syncRequisitionStatus((int) $oldRequisitionId, $userId);
@@ -328,6 +336,8 @@ class PurchaseIssueService
         }
 
         return DB::transaction(function () use ($issue, $userId): PurchaseIssue {
+            $this->costing->fillMissingCosts($issue);
+
             foreach ($issue->items as $item) {
                 $this->applyItemIssueInventoryEffects($issue, $item, $userId);
 
@@ -346,6 +356,8 @@ class PurchaseIssueService
                 'issued_at'  => Carbon::now(),
                 'updated_by' => $userId,
             ]);
+
+            $this->costing->syncEntry($issue);
 
             if ($issue->requisition_id) {
                 $this->syncRequisitionStatus((int) $issue->requisition_id, $userId);
@@ -366,6 +378,7 @@ class PurchaseIssueService
 
             if ($issue->status === IssueStatus::ISSUED) {
                 $this->stockMovementService->clearDocumentMovements($issue);
+                $this->costing->reverseEntry($issue);
 
                 foreach ($issue->items as $item) {
                     foreach ($item->serials as $docSerial) {

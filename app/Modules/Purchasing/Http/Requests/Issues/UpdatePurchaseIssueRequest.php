@@ -28,6 +28,7 @@ class UpdatePurchaseIssueRequest extends FormRequest
         return [
             'warehouse_id' => ['sometimes', 'required', 'integer', 'exists:inventory_warehouses,id'],
             'department_id' => ['nullable', 'integer', 'exists:departments,id'],
+            'cost_center_id' => ['nullable', 'integer', 'exists:cost_centers,id'],
             'recipient_id' => ['nullable', 'integer', 'exists:users,id'],
             'issue_date' => ['sometimes', 'required', 'date'],
             'notes' => ['nullable', 'string', 'max:2000'],
@@ -263,6 +264,7 @@ class UpdatePurchaseIssueRequest extends FormRequest
         return [
             'warehouse_id' => 'المستودع',
             'department_id' => 'القسم',
+            'cost_center_id' => 'مركز التكلفة',
             'recipient_id' => 'المستلم',
             'issue_date' => 'تاريخ الصرف',
             'notes' => 'الملاحظات',

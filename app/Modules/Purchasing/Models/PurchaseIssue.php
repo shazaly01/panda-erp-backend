@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Purchasing\Models;
 
 use App\Models\User;
+use App\Modules\Accounting\Models\CostCenter;
 use App\Modules\HR\Models\Department;
 use App\Modules\Inventory\Models\StockMovement;
 use App\Modules\Inventory\Models\Warehouse;
@@ -27,10 +28,12 @@ class PurchaseIssue extends Model
         'requisition_id',
         'warehouse_id',
         'department_id',
+        'cost_center_id',
         'recipient_id',
         'issue_date',
         'status',
         'total_cost',
+        'journal_entry_id',
         'issued_by',
         'issued_at',
         'notes',
@@ -45,6 +48,8 @@ class PurchaseIssue extends Model
         'requisition_id' => 'integer',
         'warehouse_id' => 'integer',
         'department_id' => 'integer',
+        'cost_center_id' => 'integer',
+        'journal_entry_id' => 'integer',
         'recipient_id' => 'integer',
         'issued_by' => 'integer',
         'created_by' => 'integer',
@@ -65,6 +70,11 @@ class PurchaseIssue extends Model
     public function department(): BelongsTo
     {
         return $this->belongsTo(Department::class, 'department_id');
+    }
+
+    public function costCenter(): BelongsTo
+    {
+        return $this->belongsTo(CostCenter::class, 'cost_center_id');
     }
 
     public function recipient(): BelongsTo

@@ -68,6 +68,14 @@ class CostCenterService
             ]);
         }
 
+        // 4. حماية المشاريع: المركز هو اسم المشروع وأرقامه
+        $isLinkedToProject = DB::table('prj_projects')->where('cost_center_id', $costCenter->id)->whereNull('deleted_at')->exists();
+        if ($isLinkedToProject) {
+            throw ValidationException::withMessages([
+                'cost_center' => ["لا يمكن حذف المركز ({$costCenter->name}) لأنه مسجل كمشروع. احذف المشروع أولاً."]
+            ]);
+        }
+
         return DB::transaction(function () use ($costCenter) {
             return $costCenter->delete();
         });

@@ -7,6 +7,8 @@ namespace App\Providers;
 use App\Models\User;
 use App\Modules\Clinic\Console\Commands\SendPatientNotificationsCommand;
 use App\Modules\HR\Console\Commands\RecordAutoAttendanceCommand;
+use App\Modules\Projects\Console\Commands\InstallProjectsCommand;
+use App\Modules\Shareholding\Console\Commands\InstallShareholdingCommand;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Route;
@@ -43,11 +45,19 @@ class ModuleServiceProvider extends ServiceProvider
         // 7. تسجيل سياسات موديول العيادات والأرشفة الطبية (Clinic)
         $this->registerClinicPolicies();
 
+        // 7.1 المساهمون وتوزيع الأرباح (Shareholding)
+        $this->registerShareholding();
+
+        // 7.2 المشاريع ونصيب المشرفين (Projects)
+        $this->registerProjects();
+
         // 8. تسجيل أوامر الكونسول (Console Commands)
         if ($this->app->runningInConsole()) {
             $this->commands([
                 RecordAutoAttendanceCommand::class,
                 SendPatientNotificationsCommand::class,
+                InstallShareholdingCommand::class,
+                InstallProjectsCommand::class,
             ]);
         }
 
@@ -183,6 +193,42 @@ class ModuleServiceProvider extends ServiceProvider
         Gate::policy(\App\Modules\Clinic\Models\ClinicShift::class, \App\Modules\Clinic\Policies\ClinicShiftPolicy::class);
         Gate::policy(\App\Modules\Clinic\Models\Visit::class, \App\Modules\Clinic\Policies\VisitPolicy::class);
         Gate::policy(\App\Modules\Clinic\Models\MedicalRecord::class, \App\Modules\Clinic\Policies\MedicalRecordPolicy::class);
+    }
+
+    /**
+     * تسجيل سياسات موديول المساهمين، وظهورهم في بحث السندات عند تفعيل الموديول
+     */
+    protected function registerShareholding(): void
+    {
+        Gate::policy(\App\Modules\Shareholding\Models\Member::class, \App\Modules\Shareholding\Policies\MemberPolicy::class);
+        Gate::policy(\App\Modules\Shareholding\Models\ShareTerms::class, \App\Modules\Shareholding\Policies\ShareTermsPolicy::class);
+        Gate::policy(\App\Modules\Shareholding\Models\ShareSubscription::class, \App\Modules\Shareholding\Policies\ShareSubscriptionPolicy::class);
+        Gate::policy(\App\Modules\Shareholding\Models\MemberRequest::class, \App\Modules\Shareholding\Policies\MemberRequestPolicy::class);
+        Gate::policy(\App\Modules\Shareholding\Models\SurplusPolicy::class, \App\Modules\Shareholding\Policies\SurplusPolicyPolicy::class);
+        Gate::policy(\App\Modules\Shareholding\Models\SurplusDistribution::class, \App\Modules\Shareholding\Policies\SurplusDistributionPolicy::class);
+
+        $this->app->afterResolving(
+            \App\Modules\Accounting\Services\AccountPartySearchService::class,
+            function (\App\Modules\Accounting\Services\AccountPartySearchService $search): void {
+                if (config('shareholding.enabled')) {
+                    $search->registerProvider($this->app->make(\App\Modules\Shareholding\Services\SearchProviders\MemberSearchProvider::class));
+                }
+            }
+        );
+    }
+
+    /**
+     * تسجيل سياسات موديول المشاريع، وفحص نصيب المشرفين قبل توزيع الفائض
+     */
+    protected function registerProjects(): void
+    {
+        Gate::policy(\App\Modules\Projects\Models\Project::class, \App\Modules\Projects\Policies\ProjectPolicy::class);
+        Gate::policy(\App\Modules\Projects\Models\ProjectSettlement::class, \App\Modules\Projects\Policies\ProjectSettlementPolicy::class);
+
+        $this->app->tag(
+            [\App\Modules\Projects\Services\ProjectSurplusReadiness::class],
+            \App\Modules\Accounting\Contracts\SurplusReadinessCheck::TAG
+        );
     }
 
     /**

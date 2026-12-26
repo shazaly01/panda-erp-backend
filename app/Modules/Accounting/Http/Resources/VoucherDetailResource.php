@@ -2,6 +2,7 @@
 
 namespace App\Modules\Accounting\Http\Resources;
 
+use App\Modules\Accounting\Contracts\VoucherSettleable;
 use App\Modules\Accounting\Enums\SubledgerType;
 use App\Modules\Accounting\Services\Subledger\PartyRegistry;
 use App\Modules\Purchasing\Models\PurchaseBill;
@@ -74,6 +75,9 @@ class VoucherDetailResource extends JsonResource
             SubledgerType::Receivable      => 'customer',
             SubledgerType::Payable         => 'supplier',
             SubledgerType::EmployeeAdvance => 'employee',
+            SubledgerType::ShareCapital,
+            SubledgerType::ShareRedemption,
+            SubledgerType::MemberDividend  => 'member',
             default                        => null,
         };
     }
@@ -85,6 +89,7 @@ class VoucherDetailResource extends JsonResource
         return match (true) {
             $reference instanceof SalesInvoice => "فاتورة {$reference->invoice_number}",
             $reference instanceof PurchaseBill => "فاتورة شراء {$reference->bill_number}",
+            $reference instanceof VoucherSettleable => $reference->settlementLabel(),
             $reference !== null                => class_basename($reference) . " #{$reference->getKey()}",
             default                            => null,
         };
