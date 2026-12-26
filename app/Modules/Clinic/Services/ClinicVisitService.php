@@ -11,6 +11,7 @@ use App\Modules\Clinic\Enums\VisitStatus;
 use App\Modules\Clinic\Models\ClinicShift;
 use App\Modules\Clinic\Models\Doctor;
 use App\Modules\Clinic\Models\DoctorSchedule;
+use App\Modules\Clinic\Models\MedicalCenter;
 use App\Modules\Clinic\Models\Patient;
 use App\Modules\Clinic\Models\PatientAccount;
 use App\Modules\Clinic\Models\Visit;
@@ -33,19 +34,7 @@ class ClinicVisitService
             $patientId = (int) $data['patient_id'];
             $visitDate = Carbon::parse($data['visit_date'])->toDateString();
 
-            $doctor = Doctor::active()->findOrFail($doctorId);
-            $centerAssignment = $doctor->medicalCenters()
-                ->where('clinic_centers.id', $centerId)
-                ->where('clinic_centers.is_active', true)
-                ->wherePivot('is_active', true)
-                ->first();
-
-            if (! $centerAssignment) {
-                throw ValidationException::withMessages([
-                    'doctor_id' => ['الطبيب غير متاح أو غير مرتبط بهذا المركز الصحي.'],
-                ]);
-            }
-
+            $centerAssignment = $this->activeAssignment($doctorId, $centerId);
             $patient = Patient::findOrFail($patientId);
 
             if ($actor instanceof PatientAccount) {
@@ -59,6 +48,11 @@ class ClinicVisitService
                 $bookingSource = isset($data['booking_source'])
                     ? BookingSource::from((string) $data['booking_source'])
                     : BookingSource::WALK_IN;
+
+                // مصدر التطبيق للمريض وحده، ومن يُحجز له ليوم قادم لم يحضر بعد مهما كان النوع المرسل
+                if ($bookingSource === BookingSource::APP || $visitDate > today()->toDateString()) {
+                    $bookingSource = BookingSource::RECEPTION;
+                }
             }
 
             $shift = $this->resolveShiftForBooking(
@@ -70,41 +64,10 @@ class ClinicVisitService
                 isset($data['schedule_id']) ? (int) $data['schedule_id'] : null
             );
 
-            $duplicateExists = Visit::where('clinic_shift_id', $shift->id)
-                ->where('patient_id', $patient->id)
-                ->whereNotIn('status', [
-                    VisitStatus::COMPLETED->value,
-                    VisitStatus::CANCELLED->value,
-                    VisitStatus::NO_SHOW->value,
-                ])
-                ->lockForUpdate()
-                ->exists();
-
-            if ($duplicateExists) {
-                throw ValidationException::withMessages([
-                    'patient_id' => ['يوجد حجز نشط مسبق لهذا المريض في نفس الفترة.'],
-                ]);
-            }
+            $this->ensureNotAlreadyBooked($shift, $patient->id);
 
             if ($bookingSource !== BookingSource::EMERGENCY) {
-                $maxBookings = $shift->schedule?->max_bookings
-                    ?? ($centerAssignment->pivot->max_daily_bookings !== null ? (int) $centerAssignment->pivot->max_daily_bookings : null);
-
-                if ($maxBookings !== null) {
-                    $activeBookingsCount = Visit::where('clinic_shift_id', $shift->id)
-                        ->whereNotIn('status', [
-                            VisitStatus::CANCELLED->value,
-                            VisitStatus::NO_SHOW->value,
-                        ])
-                        ->lockForUpdate()
-                        ->count();
-
-                    if ($activeBookingsCount >= $maxBookings) {
-                        throw ValidationException::withMessages([
-                            'clinic_shift_id' => ['اكتمل الحد الأقصى للحجوزات في هذه الفترة.'],
-                        ]);
-                    }
-                }
+                $this->ensureShiftHasRoom($shift, $centerAssignment);
             }
 
             $visitCode = $this->sequenceService->generateNumber('clinic_visit_code');
@@ -135,6 +98,46 @@ class ClinicVisitService
 
             return $visit->load(['medicalCenter', 'shift', 'doctor.user', 'doctor.specialty', 'patient']);
         });
+    }
+
+    /**
+     * ينقل موعداً لم يحضر صاحبه بعد إلى فترة أخرى. الزيارة نفسها تنتقل، فلا يضيع الموعد القديم إذا تعذر الجديد.
+     */
+    public function moveVisit(Visit $visit, int $doctorId, string $visitDate, int $scheduleId, User $actor): Visit
+    {
+        return DB::transaction(function () use ($visit, $doctorId, $visitDate, $scheduleId, $actor): Visit {
+            $locked = Visit::whereKey($visit->id)->lockForUpdate()->firstOrFail();
+
+            if (! in_array($locked->status, [VisitStatus::BOOKED, VisitStatus::CONFIRMED], true)) {
+                throw ValidationException::withMessages([
+                    'status' => ['لا يمكن تغيير موعد حضر صاحبه أو انتهى.'],
+                ]);
+            }
+
+            $centerId = (int) $locked->medical_center_id;
+            $date = Carbon::parse($visitDate)->toDateString();
+            $centerAssignment = $this->activeAssignment($doctorId, $centerId);
+            $shift = $this->resolveShiftForBooking($centerId, $doctorId, $date, null, $actor, $scheduleId);
+
+            // ضغطة مكررة على الموعد نفسه: لا نغيّر رقم الدور
+            if ($shift->id !== (int) $locked->clinic_shift_id) {
+                $this->ensureNotAlreadyBooked($shift, (int) $locked->patient_id);
+                $this->ensureShiftHasRoom($shift, $centerAssignment);
+
+                $locked->update([
+                    'clinic_shift_id'         => $shift->id,
+                    'doctor_id'               => $doctorId,
+                    'visit_date'              => $date,
+                    'queue_number'            => $this->generateQueueNumber($shift->id, $locked->booking_source),
+                    'sort_order'              => $this->calculateInitialSortOrder($shift->id, $locked->booking_source),
+                    'status'                  => VisitStatus::BOOKED,
+                    'is_confirmed_by_patient' => false,
+                    'confirmed_at'            => null,
+                ]);
+            }
+
+            return $locked->fresh(['medicalCenter', 'shift', 'doctor.user', 'doctor.specialty', 'patient']);
+        }, 3);
     }
 
     public function confirmByPatient(Visit $visit): Visit
@@ -476,6 +479,66 @@ class ClinicVisitService
         });
     }
 
+    protected function activeAssignment(int $doctorId, int $centerId): MedicalCenter
+    {
+        $assignment = Doctor::active()->findOrFail($doctorId)->medicalCenters()
+            ->where('clinic_centers.id', $centerId)
+            ->where('clinic_centers.is_active', true)
+            ->wherePivot('is_active', true)
+            ->first();
+
+        if (! $assignment) {
+            throw ValidationException::withMessages([
+                'doctor_id' => ['الطبيب غير متاح أو غير مرتبط بهذا المركز الصحي.'],
+            ]);
+        }
+
+        return $assignment;
+    }
+
+    protected function ensureNotAlreadyBooked(ClinicShift $shift, int $patientId): void
+    {
+        $duplicateExists = Visit::where('clinic_shift_id', $shift->id)
+            ->where('patient_id', $patientId)
+            ->whereNotIn('status', [
+                VisitStatus::COMPLETED->value,
+                VisitStatus::CANCELLED->value,
+                VisitStatus::NO_SHOW->value,
+            ])
+            ->lockForUpdate()
+            ->exists();
+
+        if ($duplicateExists) {
+            throw ValidationException::withMessages([
+                'patient_id' => ['يوجد حجز نشط مسبق لهذا المريض في نفس الفترة.'],
+            ]);
+        }
+    }
+
+    protected function ensureShiftHasRoom(ClinicShift $shift, MedicalCenter $assignment): void
+    {
+        $maxBookings = $shift->schedule?->max_bookings
+            ?? ($assignment->pivot->max_daily_bookings !== null ? (int) $assignment->pivot->max_daily_bookings : null);
+
+        if ($maxBookings === null) {
+            return;
+        }
+
+        $activeBookingsCount = Visit::where('clinic_shift_id', $shift->id)
+            ->whereNotIn('status', [
+                VisitStatus::CANCELLED->value,
+                VisitStatus::NO_SHOW->value,
+            ])
+            ->lockForUpdate()
+            ->count();
+
+        if ($activeBookingsCount >= $maxBookings) {
+            throw ValidationException::withMessages([
+                'clinic_shift_id' => ['اكتمل الحد الأقصى للحجوزات في هذه الفترة.'],
+            ]);
+        }
+    }
+
     protected function resolveShiftForBooking(
         int $centerId,
         int $doctorId,
@@ -540,7 +603,8 @@ class ClinicVisitService
             return $this->createShiftFromSchedule($schedule, $visitDate, $actor);
         }
 
-        if ($actor instanceof User) {
+        // دون جدول دوام تُفتح وردية لليوم فقط، لأنها تبدأ الآن
+        if ($actor instanceof User && $visitDate === today()->toDateString()) {
             return ClinicShift::create([
                 'medical_center_id' => $centerId,
                 'doctor_id'         => $doctorId,
@@ -617,15 +681,17 @@ class ClinicVisitService
 
     protected function generateQueueNumber(int $shiftId, BookingSource $source): string
     {
-        $count = Visit::withTrashed()
+        $prefix = $source->queuePrefix() . '-';
+
+        // آخر رقم لا عدد الحجوزات: الموعد المنقول يترك مكانه فارغاً، والعدّ يكرر رقم غيره
+        $lastNumber = Visit::withTrashed()
             ->where('clinic_shift_id', $shiftId)
-            ->where('booking_source', $source->value)
+            ->where('queue_number', 'like', $prefix . '%')
             ->lockForUpdate()
-            ->count();
+            ->pluck('queue_number')
+            ->max(fn (string $number): int => (int) substr($number, strlen($prefix)));
 
-        $nextSequence = $count + 1;
-
-        return sprintf('%s-%03d', $source->queuePrefix(), $nextSequence);
+        return sprintf('%s%03d', $prefix, (int) $lastNumber + 1);
     }
 
     protected function calculateInitialSortOrder(int $shiftId, BookingSource $source): float

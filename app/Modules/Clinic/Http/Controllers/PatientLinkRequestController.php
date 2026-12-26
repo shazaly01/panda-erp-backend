@@ -28,9 +28,10 @@ class PatientLinkRequestController extends Controller
         $this->authorize('viewAny', Patient::class);
 
         $requests = PatientLinkRequest::query()
-            ->with(['account', 'patient' => fn ($query) => $query->withCount(['visits', 'medicalRecords']), 'reviewedBy'])
+            ->with(['account.selfProfile', 'patient' => fn ($query) => $query->withCount(['visits', 'medicalRecords']), 'reviewedBy'])
             ->whereHas('patient')
             ->where('status', (string) $request->input('status', PatientLinkRequest::PENDING))
+            ->when($request->filled('for_patient_id'), fn ($query) => $query->forPatient($request->integer('for_patient_id')))
             ->latest('id')
             ->paginate(min(max($request->integer('per_page', 15), 1), 100));
 

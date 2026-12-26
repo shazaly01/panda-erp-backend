@@ -9,6 +9,7 @@ enum BookingSource: string
     case APP = 'app';
     case WALK_IN = 'walk_in';
     case EMERGENCY = 'emergency';
+    case RECEPTION = 'reception';
 
     public function label(): string
     {
@@ -16,6 +17,7 @@ enum BookingSource: string
             self::APP => 'تطبيق المريض',
             self::WALK_IN => 'حضور مباشر',
             self::EMERGENCY => 'حالة طارئة',
+            self::RECEPTION => 'حجز الاستقبال',
         };
     }
 
@@ -25,6 +27,7 @@ enum BookingSource: string
             self::APP => 'A',
             self::WALK_IN => 'W',
             self::EMERGENCY => 'E',
+            self::RECEPTION => 'R',
         };
     }
 }

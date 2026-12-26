@@ -6,6 +6,7 @@ namespace App\Modules\Clinic\Http\Controllers;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Modules\Clinic\Http\Requests\Visit\MoveVisitRequest;
 use App\Modules\Clinic\Http\Requests\Visit\StoreVisitRequest;
 use App\Modules\Clinic\Http\Requests\Visit\UpdateVisitRequest;
 use App\Modules\Clinic\Http\Resources\VisitResource;
@@ -42,6 +43,7 @@ class VisitController extends Controller
             });
         } elseif ($actor instanceof User) {
             ClinicCenterScope::applyCenterFilter($query, $actor);
+            $query->withPendingLink();
         }
 
         if ($request->filled('medical_center_id')) {
@@ -151,6 +153,22 @@ class VisitController extends Controller
 
         return (new VisitResource($visit->fresh(['medicalCenter', 'shift', 'doctor.user', 'patient'])))
             ->additional(['message' => 'تم تحديث بيانات الزيارة بنجاح.']);
+    }
+
+    public function move(MoveVisitRequest $request, Visit $visit): VisitResource
+    {
+        $this->authorize('update', $visit);
+
+        $updated = $this->visitService->moveVisit(
+            $visit,
+            (int) $request->validated('doctor_id'),
+            (string) $request->validated('visit_date'),
+            (int) $request->validated('schedule_id'),
+            $request->user()
+        );
+
+        return (new VisitResource($updated))
+            ->additional(['message' => 'تم تغيير الموعد بنجاح.']);
     }
 
     public function confirm(Visit $visit): VisitResource

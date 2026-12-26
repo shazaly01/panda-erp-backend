@@ -22,14 +22,14 @@ class DoctorAvailabilityService
      * @param  Collection<int, Doctor>  $doctors
      * @return Collection<int, Collection<int, array<string, mixed>>> الفترات مرتبة زمنياً لكل طبيب
      */
-    public function slotsFor(Collection $doctors, ?int $centerId = null): Collection
+    public function slotsFor(Collection $doctors, ?int $centerId = null, ?int $daysAhead = null): Collection
     {
         if ($doctors->isEmpty()) {
             return collect();
         }
 
         $today = CarbonImmutable::today();
-        $daysAhead = (int) config('clinic.patient_app.booking_days_ahead');
+        $daysAhead ??= (int) config('clinic.patient_app.booking_days_ahead');
         $doctorIds = $doctors->modelKeys();
 
         $schedules = DoctorSchedule::active()

@@ -241,6 +241,22 @@ class PatientNotificationTest extends ClinicTestCase
         $this->guest()->postJson('/api/clinic/patient/devices', ['fcm_token' => 'x', 'platform' => 'android'])->assertUnauthorized();
     }
 
+    #[Test]
+    public function moved_appointment_is_reminded_again_on_its_new_date(): void
+    {
+        $visit = $this->staffBook($this->patient('سارة', $this->account), ['visit_date' => '2027-01-10', 'schedule_id' => $this->morning->id])->assertCreated()->json('data.id');
+        $this->fakeFirebase();
+        Carbon::setTestNow('2027-01-09 18:05:00');
+        $this->sendDue();
+
+        $this->staff("visits/{$visit}/move", $this->receptionist, ['doctor_id' => $this->doctor->id, 'visit_date' => '2027-01-17', 'schedule_id' => $this->morning->id]);
+        Carbon::setTestNow('2027-01-16 18:05:00');
+        $this->sendDue();
+        $this->sendDue();
+
+        $this->assertSame(2, PatientNotification::where('type', 'reminder')->where('visit_id', $visit)->count());
+    }
+
     private function visitFor(string $name = 'سارة', string $source = 'walk_in'): int
     {
         return $this->staffBook($this->patient($name, $this->account), ['booking_source' => $source])->assertCreated()->json('data.id');

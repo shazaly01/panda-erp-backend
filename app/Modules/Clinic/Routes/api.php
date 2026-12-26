@@ -116,6 +116,7 @@ Route::prefix('clinic')->group(function (): void {
             ->parameters(['specialties' => 'specialty']);
 
         // الأطباء
+        Route::get('doctors/{doctor}/availability', [DoctorController::class, 'availability']);
         Route::apiResource('doctors', DoctorController::class)
             ->parameters(['doctors' => 'doctor']);
 
@@ -142,6 +143,7 @@ Route::prefix('clinic')->group(function (): void {
 
         // الحجوزات وطابور الزيارات
         Route::post('visits/{visit}/confirm', [VisitController::class, 'confirm']);
+        Route::post('visits/{visit}/move', [VisitController::class, 'move']);
         Route::post('visits/{visit}/check-in', [VisitController::class, 'checkIn']);
         Route::post('visits/{visit}/call-next', [VisitController::class, 'callNext']);
         Route::post('visits/{visit}/send-to-lab', [VisitController::class, 'sendToLab']);

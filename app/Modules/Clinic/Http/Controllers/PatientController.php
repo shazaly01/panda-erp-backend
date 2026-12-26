@@ -13,6 +13,7 @@ use App\Modules\Clinic\Http\Resources\PatientHistoryResource;
 use App\Modules\Clinic\Http\Resources\PatientResource;
 use App\Modules\Clinic\Models\Patient;
 use App\Modules\Clinic\Models\PatientAccount;
+use App\Modules\Clinic\Services\PatientLinkService;
 use App\Modules\Core\Services\SequenceService;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Http\JsonResponse;
@@ -26,7 +27,8 @@ class PatientController extends Controller
     use AuthorizesRequests;
 
     public function __construct(
-        private readonly SequenceService $sequenceService
+        private readonly SequenceService $sequenceService,
+        private readonly PatientLinkService $linkService
     ) {}
 
     public function index(Request $request): AnonymousResourceCollection
@@ -98,7 +100,10 @@ class PatientController extends Controller
 
             $data['file_number'] = $this->sequenceService->generateNumber('clinic_patient_file');
 
-            return Patient::create($data);
+            $patient = Patient::create($data);
+            $this->linkService->requestForMatchingAccount($patient);
+
+            return $patient;
         });
 
         return (new PatientResource($patient))
@@ -174,7 +179,13 @@ class PatientController extends Controller
             }
         }
 
-        $patient->update($data);
+        DB::transaction(function () use ($patient, $data): void {
+            $patient->update($data);
+
+            if ($patient->wasChanged('phone')) {
+                $this->linkService->requestForMatchingAccount($patient);
+            }
+        });
 
         return (new PatientResource($patient->fresh()))
             ->additional(['message' => 'تم تحديث بيانات ملف المريض بنجاح.']);

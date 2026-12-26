@@ -91,6 +91,20 @@ class Visit extends Model
             ->whereDoesntHave('medicalRecords', fn (Builder $q) => $q->where('category', MedicalRecordCategory::VISIT_CARD->value));
     }
 
+    /** يضيف has_pending_link: هل ينتظر هذا المريض قرار الاستقبال في ربط ملف قديم؟ */
+    public function scopeWithPendingLink(Builder $query): Builder
+    {
+        return $query->addSelect(['has_pending_link' => PatientLinkRequest::query()
+            ->selectRaw('1')
+            ->join('clinic_patients as visit_patient', 'visit_patient.id', '=', 'clinic_visits.patient_id')
+            ->where('clinic_patient_link_requests.status', PatientLinkRequest::PENDING)
+            ->whereHas('patient')
+            ->where(fn (Builder $q) => $q
+                ->whereColumn('clinic_patient_link_requests.patient_id', 'visit_patient.id')
+                ->orWhereColumn('clinic_patient_link_requests.patient_account_id', 'visit_patient.patient_account_id'))
+            ->limit(1)]);
+    }
+
     public function medicalCenter(): BelongsTo
     {
         return $this->belongsTo(MedicalCenter::class, 'medical_center_id');

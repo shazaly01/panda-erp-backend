@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Clinic\Models;
 
 use App\Models\User;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -32,6 +33,14 @@ class PatientLinkRequest extends Model
             'reviewed_by_user_id' => 'integer',
             'reviewed_at'         => 'datetime',
         ];
+    }
+
+    /** الطلبات التي تخص مريضاً، سواء كان هو الملف القديم أو أحد ملفات الحساب. */
+    public function scopeForPatient(Builder $query, int $patientId): Builder
+    {
+        return $query->where(fn (Builder $q) => $q
+            ->where('patient_id', $patientId)
+            ->orWhereIn('patient_account_id', Patient::whereKey($patientId)->whereNotNull('patient_account_id')->select('patient_account_id')));
     }
 
     public function account(): BelongsTo

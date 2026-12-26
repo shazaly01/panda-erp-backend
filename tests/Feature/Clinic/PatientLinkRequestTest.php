@@ -104,6 +104,72 @@ class PatientLinkRequestTest extends ClinicTestCase
             ->assertUnprocessable()->assertJsonPath('errors.relation_type.0', 'صلة القرابة غير صالحة.');
     }
 
+    #[Test]
+    public function file_opened_or_renumbered_later_is_suggested_to_the_account(): void
+    {
+        $account = $this->account('249912345678');
+        $new = $this->as($this->receptionist)->postJson('/api/clinic/patients', ['full_name' => 'الأم', 'gender' => 'female', 'phone' => '0912 345 678'])
+            ->assertCreated()->json('data.id');
+        $this->assertSame([$new], PatientLinkRequest::where('patient_account_id', $account->id)->pluck('patient_id')->all());
+
+        $this->as($this->receptionist)->putJson("/api/clinic/patients/{$new}", ['phone' => '0999999999'])->assertOk();
+        $this->assertSame(0, PatientLinkRequest::count());
+
+        $this->as($this->receptionist)->putJson("/api/clinic/patients/{$new}", ['phone' => '0912345678'])->assertOk();
+        $this->assertSame(1, PatientLinkRequest::count());
+    }
+
+    #[Test]
+    public function mistaken_rejection_can_still_be_linked_but_an_approved_link_is_final(): void
+    {
+        $file = $this->patient('ملف العيادة', phone: '0912345678');
+        $this->register();
+        $this->review('reject')->assertOk();
+        $this->as($this->receptionist)->getJson('/api/clinic/patient-link-requests?status=rejected')->assertJsonCount(1, 'data');
+
+        $this->review('approve', ['relation_type' => 'mother'])->assertOk();
+
+        $this->assertNotNull($file->fresh()->patient_account_id);
+        $this->review('reject')->assertUnprocessable();
+    }
+
+    #[Test]
+    public function two_files_waiting_in_the_same_shift_are_not_merged(): void
+    {
+        $file = $this->patient('ملف العيادة', phone: '0912345678');
+        $this->register();
+        $appProfile = PatientAccount::sole()->selfProfile;
+        $this->staffBook($file)->assertCreated();
+        $duplicate = $this->staffBook($appProfile)->assertCreated()->json('data.id');
+
+        $this->review('approve', ['relation_type' => 'self'])->assertUnprocessable()->assertJsonValidationErrors('relation_type');
+        $this->as($this->receptionist)->postJson("/api/clinic/visits/{$duplicate}/cancel")->assertOk();
+        $this->review('approve', ['relation_type' => 'self'])->assertOk();
+    }
+
+    #[Test]
+    public function reception_sees_the_pending_link_on_the_visit_and_the_patient_does_not(): void
+    {
+        $file = $this->patient('ملف العيادة', phone: '0912345678');
+        $this->register();
+        $account = PatientAccount::sole();
+        $visits = [$this->staffBook($file)->json('data.id'), $this->staffBook($account->selfProfile)->json('data.id')];
+        $other = $this->staffBook($this->patient('آخر'))->json('data.id');
+
+        $list = collect($this->as($this->receptionist)->getJson('/api/clinic/visits?all=1&ordered_queue=1')->assertOk()->json('data'))->pluck('has_pending_link', 'id');
+        $this->assertSame([true, true, false], [$list[$visits[0]], $list[$visits[1]], $list[$other]]);
+
+        foreach ([$file->id, $account->selfProfile->id] as $patientId) {
+            $this->as($this->receptionist)->getJson("/api/clinic/patient-link-requests?for_patient_id={$patientId}")
+                ->assertJsonCount(1, 'data')->assertJsonPath('data.0.account.profile.gender', 'male');
+        }
+        $this->as($this->receptionist)->getJson('/api/clinic/patient-link-requests?for_patient_id=' . Visit::find($other)->patient_id)->assertJsonCount(0, 'data');
+        $this->assertStringNotContainsString('has_pending_link', $this->as($account)->getJson('/api/clinic/patient/visits')->assertOk()->getContent());
+
+        $this->review('reject')->assertOk();
+        $this->assertFalse(collect($this->as($this->receptionist)->getJson('/api/clinic/visits?all=1')->json('data'))->contains('has_pending_link', true));
+    }
+
     private function register(string $phone = '249912345678'): \Illuminate\Testing\TestResponse
     {
         Cache::put('clinic:patient_registration:' . hash('sha256', self::TOKEN), $phone, 600);

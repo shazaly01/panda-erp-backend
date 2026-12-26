@@ -66,6 +66,7 @@ class PatientAccountDeletionService
     {
         return Visit::where('booked_by_account_id', $account->id)
             ->where('booking_source', BookingSource::APP->value)
+            ->whereNull('booked_by_user_id')
             ->whereIn('status', [VisitStatus::BOOKED->value, VisitStatus::CONFIRMED->value])
             ->whereDate('visit_date', '>=', today()->toDateString())
             ->lockForUpdate()

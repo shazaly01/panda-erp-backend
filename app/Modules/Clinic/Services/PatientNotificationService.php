@@ -64,7 +64,7 @@ class PatientNotificationService
             ->whereDate('visit_date', today()->addDay()->toDateString())
             ->whereIn('status', [VisitStatus::BOOKED->value, VisitStatus::CONFIRMED->value])
             ->get()
-            ->sum(fn (Visit $visit): int => $this->notifyVisit($visit, 'reminder', "reminder:{$visit->id}"));
+            ->sum(fn (Visit $visit): int => $this->notifyVisit($visit, 'reminder', "reminder:{$visit->id}:{$visit->visit_date->toDateString()}"));
     }
 
     private function notifyQueue(): int

@@ -6,6 +6,7 @@ namespace App\Modules\Clinic\Services;
 
 use App\Models\User;
 use App\Modules\Clinic\Enums\PatientRelationType;
+use App\Modules\Clinic\Enums\VisitStatus;
 use App\Modules\Clinic\Models\MedicalRecord;
 use App\Modules\Clinic\Models\Patient;
 use App\Modules\Clinic\Models\PatientAccount;
@@ -37,10 +38,38 @@ class PatientLinkService
             ], ['status' => PatientLinkRequest::PENDING]));
     }
 
+    /**
+     * ملف فتحه الاستقبال أو غيّر رقمه بعد أن سجّل صاحب الرقم في التطبيق.
+     */
+    public function requestForMatchingAccount(Patient $file): void
+    {
+        if ($file->patient_account_id !== null) {
+            return;
+        }
+
+        $phone = PhoneNumber::normalize($file->phone);
+
+        // الرقم تغيّر: الطلب المعلّق لحساب الرقم السابق لم يعد يخص هذا الملف
+        PatientLinkRequest::where('patient_id', $file->id)
+            ->where('status', PatientLinkRequest::PENDING)
+            ->whereDoesntHave('account', fn ($query) => $query->where('phone', $phone))
+            ->delete();
+
+        $account = $phone !== '' ? PatientAccount::active()->where('phone', $phone)->first() : null;
+
+        if ($account) {
+            PatientLinkRequest::firstOrCreate([
+                'patient_account_id' => $account->id,
+                'patient_id'         => $file->id,
+            ], ['status' => PatientLinkRequest::PENDING]);
+        }
+    }
+
+    /** يقبل الطلب المعلّق، والمرفوض أيضاً إذا كان رفضه خطأ. */
     public function approve(PatientLinkRequest $linkRequest, PatientRelationType $relation, User $reviewer): PatientLinkRequest
     {
         return DB::transaction(function () use ($linkRequest, $relation, $reviewer): PatientLinkRequest {
-            $request = $this->lockPending($linkRequest);
+            $request = $this->lockRequest($linkRequest, [PatientLinkRequest::PENDING, PatientLinkRequest::REJECTED]);
             $file = Patient::whereKey($request->patient_id)->lockForUpdate()->first();
 
             if (! $file || $file->patient_account_id !== null) {
@@ -63,7 +92,7 @@ class PatientLinkService
     public function reject(PatientLinkRequest $linkRequest, User $reviewer): PatientLinkRequest
     {
         return DB::transaction(fn (): PatientLinkRequest => $this->close(
-            $this->lockPending($linkRequest),
+            $this->lockRequest($linkRequest, [PatientLinkRequest::PENDING]),
             PatientLinkRequest::REJECTED,
             $reviewer
         ));
@@ -92,6 +121,8 @@ class PatientLinkService
             $this->fail('relation_type', 'الجنس مختلف بين الملفين، فقد لا يكونان لنفس الشخص. يرجى المراجعة أو اختيار صلة قرابة أخرى.');
         }
 
+        $this->ensureNoSharedShift($appProfile, $file);
+
         $visitIds = Visit::withTrashed()->where('patient_id', $appProfile->id)->pluck('id');
         $recordIds = MedicalRecord::withTrashed()->where('patient_id', $appProfile->id)->pluck('id');
 
@@ -109,11 +140,29 @@ class PatientLinkService
         ]);
     }
 
-    private function lockPending(PatientLinkRequest $linkRequest): PatientLinkRequest
+    /** بعد الدمج تصبح الزيارتان لمريض واحد، فيدخل في الدور نفسه مرتين. */
+    private function ensureNoSharedShift(Patient $appProfile, Patient $file): void
+    {
+        $openShifts = fn (Patient $patient) => Visit::where('patient_id', $patient->id)
+            ->whereNotIn('status', [
+                VisitStatus::COMPLETED->value,
+                VisitStatus::CANCELLED->value,
+                VisitStatus::NO_SHOW->value,
+            ])
+            ->lockForUpdate()
+            ->pluck('clinic_shift_id');
+
+        if ($openShifts($appProfile)->intersect($openShifts($file))->isNotEmpty()) {
+            $this->fail('relation_type', 'للملفين حجز في الوردية نفسها. ألغِ أحد الحجزين أولاً ثم اربط الملف.');
+        }
+    }
+
+    /** @param  array<int, string>  $allowedStatuses */
+    private function lockRequest(PatientLinkRequest $linkRequest, array $allowedStatuses): PatientLinkRequest
     {
         $request = PatientLinkRequest::whereKey($linkRequest->id)->lockForUpdate()->firstOrFail();
 
-        if ($request->status !== PatientLinkRequest::PENDING) {
+        if (! in_array($request->status, $allowedStatuses, true)) {
             $this->fail('status', 'تمت مراجعة هذا الطلب مسبقاً.');
         }
 

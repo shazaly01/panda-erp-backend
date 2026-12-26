@@ -339,6 +339,15 @@ class ClinicShiftController extends Controller
                 'closed_by_user_id' => $request->user()?->id,
             ]);
 
+            // من حجز أو تأخر ولم يدخل حتى الإغلاق فقد تغيّب، ولا يبقى موعده معلقاً
+            $locked->visits()
+                ->whereIn('status', [
+                    VisitStatus::BOOKED->value,
+                    VisitStatus::CONFIRMED->value,
+                    VisitStatus::SKIPPED_LATE->value,
+                ])
+                ->update(['status' => VisitStatus::NO_SHOW->value]);
+
             return $locked->fresh(['medicalCenter', 'doctor.user', 'doctor.specialty', 'schedule']);
         });
 

@@ -12,6 +12,9 @@ use App\Modules\Clinic\Http\Requests\Doctor\UpdateDoctorRequest;
 use App\Modules\Clinic\Http\Resources\DoctorResource;
 use App\Modules\Clinic\Models\Doctor;
 use App\Modules\Clinic\Models\PatientAccount;
+use App\Modules\Clinic\Models\Visit;
+use App\Modules\Clinic\Services\DoctorAvailabilityService;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -22,6 +25,23 @@ use Illuminate\Support\Facades\DB;
 class DoctorController extends Controller
 {
     use AuthorizesRequests;
+
+    /** الفترات التي يستطيع الاستقبال الحجز فيها أو نقل موعد إليها. */
+    public function availability(Request $request, Doctor $doctor, DoctorAvailabilityService $availability): JsonResponse
+    {
+        $centerId = (int) $request->validate(
+            ['medical_center_id' => ['required', 'integer']],
+            ['medical_center_id.required' => 'المركز الصحي مطلوب.']
+        )['medical_center_id'];
+
+        $this->authorize('createInCenter', [Visit::class, $centerId]);
+
+        $slots = $doctor->is_active
+            ? $availability->slotsFor(new Collection([$doctor]), $centerId, (int) config('clinic.staff_booking_days_ahead'))->get($doctor->id)
+            : collect();
+
+        return response()->json(['data' => $slots->values()]);
+    }
 
     public function index(Request $request): AnonymousResourceCollection
     {

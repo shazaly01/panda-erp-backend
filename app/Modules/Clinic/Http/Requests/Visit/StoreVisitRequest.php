@@ -17,15 +17,26 @@ class StoreVisitRequest extends FormRequest
 
     public function rules(): array
     {
+        $lastDay = today()->addDays((int) config('clinic.staff_booking_days_ahead'))->toDateString();
+
         return [
             'medical_center_id' => ['required', 'integer', Rule::exists('clinic_centers', 'id')->whereNull('deleted_at')],
             'doctor_id'         => ['required', 'integer', Rule::exists('clinic_doctors', 'id')->whereNull('deleted_at')],
             'patient_id'        => ['required', 'integer', Rule::exists('clinic_patients', 'id')->whereNull('deleted_at')],
             'clinic_shift_id'   => ['nullable', 'integer', Rule::exists('clinic_shifts', 'id')->whereNull('deleted_at')],
-            'visit_date'        => ['required', 'date', 'after_or_equal:today'],
+            'visit_date'        => ['required', 'date', 'after_or_equal:today', "before_or_equal:{$lastDay}"],
+            // اليوم القادم قد تكون فيه فترتان، فلا نخمّن أيهما يقصد الموظف
+            'schedule_id'       => [Rule::requiredIf(fn (): bool => $this->isForLaterDay() && ! $this->filled('clinic_shift_id')), 'nullable', 'integer'],
             'booking_source'    => ['nullable', 'string', Rule::enum(BookingSource::class)],
             'chief_complaint'   => ['nullable', 'string'],
         ];
+    }
+
+    private function isForLaterDay(): bool
+    {
+        $time = strtotime((string) $this->input('visit_date'));
+
+        return $time !== false && date('Y-m-d', $time) > today()->toDateString();
     }
 
     public function messages(): array
@@ -41,6 +52,8 @@ class StoreVisitRequest extends FormRequest
             'visit_date.required'                            => 'تاريخ الزيارة مطلوب.',
             'visit_date.date'                                => 'صيغة تاريخ الزيارة غير صحيحة.',
             'visit_date.after_or_equal'                      => 'تاريخ الزيارة لا يمكن أن يكون في الماضي.',
+            'visit_date.before_or_equal'                     => 'هذا التاريخ أبعد من المدى المسموح للحجز.',
+            'schedule_id.required'                           => 'يرجى اختيار فترة الدوام لهذا اليوم.',
             'booking_source.Illuminate\Validation\Rules\Enum' => 'مصدر الحجز غير صالح.',
         ];
     }

@@ -43,6 +43,7 @@ class VisitResource extends JsonResource
             'follow_up_date'          => $this->follow_up_date?->toDateString(),
             'cancelled_reason'        => $this->cancelled_reason,
             'medical_records_count'   => $this->whenCounted('medicalRecords'),
+            'has_pending_link'        => $this->whenHas('has_pending_link', fn ($value): bool => (bool) $value),
             'medical_center'          => new MedicalCenterResource($this->whenLoaded('medicalCenter')),
             'shift'                   => new ClinicShiftResource($this->whenLoaded('shift')),
             'doctor'                  => new DoctorResource($this->whenLoaded('doctor')),
