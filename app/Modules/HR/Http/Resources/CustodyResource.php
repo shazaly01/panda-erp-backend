@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\HR\Http\Resources;
 
 use App\Http\Resources\Api\DocumentResource;
+use App\Modules\HR\Enums\CustodyStatus;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -15,6 +16,13 @@ class CustodyResource extends JsonResource
      */
     public function toArray(Request $request): array
     {
+        // العهدة التي كلها في مكان واحد تظهر حالتها وموظفها مباشرة، والموزعة تُقرأ من holdings
+        $holdings = $this->holdings;
+        $only = $holdings->count() === 1 ? $holdings->first() : null;
+        $statuses = $holdings->pluck('status')->unique();
+        $status = $statuses->count() === 1 ? $statuses->first() : null;
+        $quantityIn = fn (CustodyStatus $wanted): int => (int) $holdings->where('status', $wanted)->sum('quantity');
+
         return [
             'id' => $this->id,
             'code' => $this->code,
@@ -24,31 +32,33 @@ class CustodyResource extends JsonResource
                 'name' => $this->category->name,
                 'code' => $this->category->code,
             ] : null),
-            'employee_id' => $this->employee_id,
-            'employee' => $this->whenLoaded('employee', fn () => $this->employee ? [
-                'id' => $this->employee->id,
-                'full_name' => $this->employee->full_name,
-                'employee_number' => $this->employee->employee_number,
-                'department' => $this->employee->relationLoaded('department') && $this->employee->department ? [
-                    'id' => $this->employee->department->id,
-                    'name' => $this->employee->department->name,
-                ] : null,
-                'position' => $this->employee->relationLoaded('position') && $this->employee->position ? [
-                    'id' => $this->employee->position->id,
-                    'title' => $this->employee->position->title ?? $this->employee->position->name ?? null,
-                ] : null,
-            ] : null),
+            'quantity' => $this->quantity,
+            'quantities' => [
+                'available' => $quantityIn(CustodyStatus::Available),
+                'assigned' => $quantityIn(CustodyStatus::Assigned),
+                'in_maintenance' => $quantityIn(CustodyStatus::InMaintenance),
+                'damaged' => $quantityIn(CustodyStatus::Damaged),
+                'lost' => $quantityIn(CustodyStatus::Lost),
+                'retired' => $quantityIn(CustodyStatus::Retired),
+                'returned_to_warehouse' => $quantityIn(CustodyStatus::ReturnedToWarehouse),
+            ],
+            'holdings' => CustodyHoldingResource::collection($holdings),
+            'is_single_piece' => $this->isSinglePiece(),
+            'employee_id' => $only?->employee_id,
+            'employee' => $only !== null && $only->relationLoaded('employee')
+                ? (new CustodyHoldingResource($only))->toArray($request)['employee']
+                : null,
             'item_name' => $this->item_name,
             'brand' => $this->brand,
             'model' => $this->model,
             'reference_number' => $this->reference_number,
             'purchase_date' => $this->purchase_date?->toDateString(),
-            'received_date' => $this->received_date?->toDateString(),
-            'return_date' => $this->return_date?->toDateString(),
-            'condition' => $this->condition?->value,
-            'condition_label' => $this->condition?->label(),
-            'status' => $this->status?->value,
-            'status_label' => $this->status?->label(),
+            'received_date' => $only?->received_date?->toDateString(),
+            'return_date' => $only?->return_date?->toDateString(),
+            'condition' => $only?->condition?->value,
+            'condition_label' => $only?->condition?->label(),
+            'status' => $status?->value ?? 'distributed',
+            'status_label' => $status?->label() ?? 'موزّعة',
             'estimated_value' => (float) $this->estimated_value,
             'source_type' => $this->source_type?->value,
             'source_type_label' => $this->source_type?->label(),
@@ -87,7 +97,7 @@ class CustodyResource extends JsonResource
             'created_by' => $this->created_by,
             'creator' => $this->whenLoaded('creator', fn () => $this->creator ? [
                 'id' => $this->creator->id,
-                'name' => $this->creator->name,
+                'name' => $this->creator->full_name,
             ] : null),
             'created_at' => $this->created_at?->toIso8601String(),
             'updated_at' => $this->updated_at?->toIso8601String(),

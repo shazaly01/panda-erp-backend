@@ -7,6 +7,8 @@ namespace App\Modules\Accounting\Services;
 use App\Modules\Accounting\DTO\JournalEntryDto;
 use App\Modules\Accounting\Enums\EntrySource;
 use App\Modules\Accounting\Enums\EntryStatus;
+use App\Modules\Accounting\Enums\FiscalYearStatus;
+use App\Modules\Accounting\Models\FiscalYear;
 use App\Modules\Accounting\Models\JournalEntry;
 use App\Modules\Core\Services\SequenceService;
 use Carbon\CarbonInterface;
@@ -164,6 +166,47 @@ class JournalEntryService
             // حذف الرأس (Soft Delete)
             return $entry->delete();
         });
+    }
+
+    /**
+     * حذف القيود الآلية لمستند عند إلغائه أو إعادة ترحيله (فواتير ومردودات المبيعات والمشتريات).
+     * يُعاد القيد إلى مسودة أولاً لأن القيد المرحّل محمي من الحذف، والقيود اليدوية وقيود السنة غير المفتوحة لا تُمس.
+     */
+    public function deleteDocumentEntries(string $referenceType, int $referenceId): void
+    {
+        DB::transaction(function () use ($referenceType, $referenceId): void {
+            $entries = JournalEntry::where('reference_type', $referenceType)
+                ->where('reference_id', $referenceId)
+                ->where('source', '!=', EntrySource::Manual->value)
+                ->lockForUpdate()
+                ->get();
+
+            foreach ($entries as $entry) {
+                $this->assertYearIsNotClosed($entry->date->toDateString());
+
+                $entry->update(['status' => EntryStatus::Draft]);
+                $entry->details()->delete();
+                $entry->forceDelete();
+            }
+        });
+    }
+
+    /**
+     * يرفض التاريخ الواقع في سنة مالية مغلقة أو مجمدة، ولا يعترض من لم يعرّف سنوات مالية
+     */
+    protected function assertYearIsNotClosed(string $date): void
+    {
+        $year = FiscalYear::query()
+            ->where('status', '!=', FiscalYearStatus::Open->value)
+            ->whereDate('start_date', '<=', $date)
+            ->whereDate('end_date', '>=', $date)
+            ->first();
+
+        if ($year !== null) {
+            throw ValidationException::withMessages([
+                'date' => ["لا يمكن تعديل أو إلغاء مستند قيده بتاريخ {$date} لأن السنة المالية ({$year->name}) غير مفتوحة."],
+            ]);
+        }
     }
 
     /**

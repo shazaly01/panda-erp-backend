@@ -32,9 +32,11 @@ class SalesReturnItem extends Model
         'total_amount',
         'item_condition',
         'notes',
+        'kitchen_section_id',
     ];
 
     protected $casts = [
+        'kitchen_section_id' => 'integer',
         'quantity' => 'decimal:4',
         'unit_price' => 'decimal:2',
         'cost_price' => 'decimal:2',

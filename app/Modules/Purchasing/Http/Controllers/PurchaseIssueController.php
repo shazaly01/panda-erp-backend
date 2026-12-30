@@ -32,6 +32,7 @@ class PurchaseIssueController extends Controller
             'department_id',
             'recipient_id',
             'requisition_id',
+            'kitchen_section_id',
             'date_from',
             'date_to',
         ]);

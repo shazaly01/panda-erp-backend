@@ -22,6 +22,8 @@ class CustodyLifecycleActionRequest extends FormRequest
     public function rules(): array
     {
         return [
+            'holding_id' => ['nullable', 'integer'],
+            'quantity' => ['nullable', 'integer', 'min:1'],
             'action_date' => ['nullable', 'date'],
             'condition' => ['nullable', 'string', Rule::in(CustodyCondition::values())],
             'employee_id' => ['nullable', 'integer', 'exists:employees,id'],

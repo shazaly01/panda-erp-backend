@@ -10,6 +10,7 @@ use App\Modules\HR\Enums\CustodyLogAction;
 use App\Modules\HR\Enums\CustodySourceType;
 use App\Modules\HR\Enums\CustodyStatus;
 use App\Modules\HR\Models\Custody;
+use App\Modules\HR\Models\CustodyHolding;
 use App\Modules\HR\Models\CustodyLog;
 use App\Modules\HR\Models\Employee;
 use App\Modules\Inventory\Enums\StockSerialStatus;
@@ -25,6 +26,10 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use RuntimeException;
 
+/**
+ * العهدة صنف له كمية، وكل جزء من الكمية له مكان في hr_custody_holdings (المخزن، موظف، صيانة...).
+ * كل حركة تنقل عدداً من القطع من مكان إلى مكان داخل قفل واحد، فمجموع الأماكن يساوي كمية العهدة دائماً.
+ */
 class CustodyService
 {
     public function __construct(
@@ -37,8 +42,9 @@ class CustodyService
         $query = Custody::query()
             ->with([
                 'category',
-                'employee.department',
-                'employee.position',
+                'holdings.employee.department',
+                'holdings.employee.position',
+                'holdings.warehouse',
                 'warehouse',
                 'product',
                 'purchaseIssue',
@@ -52,24 +58,54 @@ class CustodyService
                     ->orWhere('item_name', 'like', "%{$search}%")
                     ->orWhere('brand', 'like', "%{$search}%")
                     ->orWhere('model', 'like', "%{$search}%")
-                    ->orWhere('reference_number', 'like', "%{$search}%");
+                    ->orWhere('reference_number', 'like', "%{$search}%")
+                    ->orWhereHas('holdings', fn (Builder $holding) => $holding
+                        ->where('status', CustodyStatus::Assigned->value)
+                        ->whereHas('employee', fn (Builder $employee) => $employee
+                            ->where(fn (Builder $name) => $name
+                                ->where('full_name', 'like', "%{$search}%")
+                                ->orWhere('employee_number', 'like', "%{$search}%"))));
             });
         }
 
-        if (! empty($filters['status'])) {
-            $query->where('status', (string) $filters['status']);
+        // أصناف سبق إدخالها بنفس الاسم ويمكن زيادة كميتها، ولو اختلف رسم الهمزة أو التاء المربوطة
+        if (! empty($filters['similar_name'])) {
+            $letters = ['أ' => 'ا', 'إ' => 'ا', 'آ' => 'ا', 'ة' => 'ه', 'ى' => 'ي'];
+            $column = 'item_name';
+            $bindings = [];
+            foreach ($letters as $letter => $plain) {
+                $column = "REPLACE({$column}, ?, ?)";
+                array_push($bindings, $letter, $plain);
+            }
+            $bindings[] = '%' . addcslashes(strtr((string) $filters['similar_name'], $letters), '\\%_') . '%';
+
+            $query->whereRaw("{$column} LIKE ?", $bindings)
+                ->where('source_type', CustodySourceType::Manual->value)
+                ->where(fn (Builder $serial) => $serial->whereNull('reference_number')->orWhere('reference_number', ''))
+                ->whereNull('stock_serial_id');
         }
 
-        if (! empty($filters['condition'])) {
-            $query->where('condition', (string) $filters['condition']);
+        // الحالة والموظف والحالة الفيزيائية تخص نفس الجزء من الكمية، فتُفحص معاً
+        if (! empty($filters['status']) || ! empty($filters['condition']) || ! empty($filters['employee_id'])) {
+            $query->whereHas('holdings', function (Builder $holding) use ($filters): void {
+                if (! empty($filters['status'])) {
+                    $holding->whereIn('status', $filters['status'] === 'damaged_or_lost'
+                        ? [CustodyStatus::Damaged->value, CustodyStatus::Lost->value]
+                        : [(string) $filters['status']]);
+                }
+
+                if (! empty($filters['condition'])) {
+                    $holding->where('condition', (string) $filters['condition']);
+                }
+
+                if (! empty($filters['employee_id'])) {
+                    $holding->where('employee_id', (int) $filters['employee_id']);
+                }
+            });
         }
 
         if (! empty($filters['category_id'])) {
             $query->where('category_id', (int) $filters['category_id']);
-        }
-
-        if (! empty($filters['employee_id'])) {
-            $query->where('employee_id', (int) $filters['employee_id']);
         }
 
         if (! empty($filters['source_type'])) {
@@ -91,8 +127,9 @@ class CustodyService
     {
         return Custody::with([
             'category',
-            'employee.department',
-            'employee.position',
+            'holdings.employee.department',
+            'holdings.employee.position',
+            'holdings.warehouse',
             'warehouse',
             'product',
             'productUnit.unit',
@@ -110,34 +147,27 @@ class CustodyService
     }
 
     /**
-     * إنشاء عهدة جديدة (يدعم الإضافة والتسليم المباشر لموظف في خطوة واحدة)
+     * إنشاء عهدة بكميتها في مخزن العهد، مع تسليم كلها أو بعضها لموظف في نفس الخطوة عند الطلب
      */
     public function create(array $data, int $userId): Custody
     {
         return DB::transaction(function () use ($data, $userId): Custody {
-            $employeeId = ! empty($data['employee_id']) ? (int) $data['employee_id'] : null;
-            $actionDate = ! empty($data['received_date'])
-                ? Carbon::parse($data['received_date'])->toDateString()
-                : Carbon::today()->toDateString();
+            $quantity = (int) ($data['quantity'] ?? 1);
+            $this->assertSerialFitsQuantity($data['reference_number'] ?? null, $quantity);
 
+            $employeeId = ! empty($data['employee_id']) ? (int) $data['employee_id'] : null;
+            $actionDate = $this->dateFrom($data, 'received_date');
             $condition = $data['condition'] ?? CustodyCondition::Good->value;
-            $code = ! empty($data['code'])
-                ? (string) $data['code']
-                : $this->generateCustodyCode($actionDate);
 
             $custody = Custody::create([
-                'code' => $code,
+                'code' => ! empty($data['code']) ? (string) $data['code'] : $this->generateCustodyCode($actionDate),
                 'category_id' => ! empty($data['category_id']) ? (int) $data['category_id'] : null,
-                'employee_id' => $employeeId,
                 'item_name' => $data['item_name'],
                 'brand' => $data['brand'] ?? null,
                 'model' => $data['model'] ?? null,
                 'reference_number' => $data['reference_number'] ?? null,
+                'quantity' => $quantity,
                 'purchase_date' => $data['purchase_date'] ?? null,
-                'received_date' => $employeeId ? $actionDate : null,
-                'return_date' => null,
-                'condition' => $condition,
-                'status' => $employeeId ? CustodyStatus::Assigned->value : CustodyStatus::Available->value,
                 'estimated_value' => $data['estimated_value'] ?? 0,
                 'source_type' => CustodySourceType::Manual->value,
                 'notes' => $data['notes'] ?? null,
@@ -145,23 +175,19 @@ class CustodyService
                 'updated_by' => $userId,
             ]);
 
-            $this->recordLog(
-                custody: $custody,
-                action: CustodyLogAction::Created,
-                actionDate: $actionDate,
-                performedBy: $userId,
-                condition: $condition,
-                notes: $data['notes'] ?? null
-            );
+            $inStore = $this->openInStore($custody, $quantity, $condition, $actionDate, $userId, $data['notes'] ?? null);
 
             if ($employeeId !== null) {
-                $this->recordLog(
+                $this->relocate(
                     custody: $custody,
+                    from: $inStore,
+                    quantity: $this->piecesFrom($inStore, ['quantity' => $data['assign_quantity'] ?? $quantity]),
+                    status: CustodyStatus::Assigned,
                     action: CustodyLogAction::Assigned,
                     actionDate: $actionDate,
-                    performedBy: $userId,
-                    toEmployeeId: $employeeId,
+                    userId: $userId,
                     condition: $condition,
+                    toEmployeeId: $employeeId,
                     notes: $data['assign_notes'] ?? $data['notes'] ?? 'تسليم فوري عند إنشاء العهدة'
                 );
             }
@@ -171,12 +197,32 @@ class CustodyService
     }
 
     /**
+     * أجهزة متشابهة لكل منها رقم تسلسلي: إدخال واحد ينشئ عهدة مستقلة لكل رقم
+     *
+     * @param  array<int, string>  $serialNumbers
+     * @return Collection<int, Custody>
+     */
+    public function createWithSerials(array $data, array $serialNumbers, int $userId): Collection
+    {
+        unset($data['code'], $data['quantity'], $data['assign_quantity']);
+
+        return DB::transaction(fn (): Collection => collect($serialNumbers)->map(
+            fn (string $serialNumber): Custody => $this->create([...$data, 'reference_number' => $serialNumber], $userId)
+        ));
+    }
+
+    /**
      * تعديل البيانات الوصفية للعهدة (بدون تجاوز مسار الحركات)
      */
     public function update(Custody $custody, array $data, int $userId): Custody
     {
         return DB::transaction(function () use ($custody, $data, $userId): Custody {
-            $locked = Custody::whereKey($custody->id)->lockForUpdate()->firstOrFail();
+            $locked = $this->lock($custody);
+
+            $referenceNumber = array_key_exists('reference_number', $data)
+                ? $data['reference_number']
+                : $locked->reference_number;
+            $this->assertSerialFitsQuantity($referenceNumber, $locked->quantity);
 
             $locked->update([
                 'category_id' => array_key_exists('category_id', $data)
@@ -185,19 +231,21 @@ class CustodyService
                 'item_name' => $data['item_name'] ?? $locked->item_name,
                 'brand' => array_key_exists('brand', $data) ? $data['brand'] : $locked->brand,
                 'model' => array_key_exists('model', $data) ? $data['model'] : $locked->model,
-                'reference_number' => array_key_exists('reference_number', $data)
-                    ? $data['reference_number']
-                    : $locked->reference_number,
+                'reference_number' => $referenceNumber,
                 'purchase_date' => array_key_exists('purchase_date', $data)
                     ? $data['purchase_date']
                     : $locked->purchase_date,
                 'estimated_value' => array_key_exists('estimated_value', $data)
                     ? $data['estimated_value']
                     : $locked->estimated_value,
-                'condition' => $data['condition'] ?? $locked->condition?->value ?? CustodyCondition::Good->value,
                 'notes' => array_key_exists('notes', $data) ? $data['notes'] : $locked->notes,
                 'updated_by' => $userId,
             ]);
+
+            // الكمية الموزعة لها أكثر من حالة، فتتغير حالة كل جزء بحركته لا من شاشة التعديل
+            if (! empty($data['condition']) && $locked->holdings()->count() === 1) {
+                $locked->holdings()->update(['condition' => $data['condition']]);
+            }
 
             return $this->find($locked->id);
         });
@@ -205,50 +253,86 @@ class CustodyService
 
     public function delete(Custody $custody): bool
     {
-        if ($custody->status === CustodyStatus::Assigned) {
-            throw new RuntimeException('لا يمكن حذف عهدة ما زالت بعهدة موظف؛ يجب إرجاعها أولاً.');
-        }
+        return DB::transaction(function () use ($custody): bool {
+            $locked = $this->lock($custody);
+            $statuses = $locked->holdings()->pluck('status');
 
-        if ($custody->status === CustodyStatus::ReturnedToWarehouse) {
-            throw new RuntimeException('لا يمكن حذف عهدة تم إرجاعها للمخزن حفاظاً على سجل الحركات المخزنية.');
-        }
+            if ($statuses->contains(CustodyStatus::Assigned)) {
+                throw new RuntimeException('لا يمكن حذف عهدة ما زالت بعهدة موظف؛ يجب إرجاعها أولاً.');
+            }
 
-        return (bool) $custody->delete();
+            if ($statuses->contains(CustodyStatus::ReturnedToWarehouse)) {
+                throw new RuntimeException('لا يمكن حذف عهدة تم إرجاعها للمخزن حفاظاً على سجل الحركات المخزنية.');
+            }
+
+            return (bool) $locked->delete();
+        });
     }
 
     /**
-     * تسليم عهدة متاحة لموظف
+     * زيادة كمية عهدة موجودة (شراء دفعة جديدة من نفس الصنف)
+     */
+    public function addQuantity(Custody $custody, array $data, int $userId): Custody
+    {
+        return DB::transaction(function () use ($custody, $data, $userId): Custody {
+            $locked = $this->lock($custody);
+            $this->assertQuantityIsEditable($locked);
+
+            $this->growInStore(
+                $locked,
+                (int) $data['quantity'],
+                $data['condition'] ?? CustodyCondition::New->value,
+                $this->dateFrom($data),
+                $userId,
+                $data['notes'] ?? null
+            );
+
+            return $this->find($locked->id);
+        });
+    }
+
+    /**
+     * تصحيح الكمية المسجلة بالخطأ. النقص يؤخذ مما في المخزن فقط، ولا يمس ما سُلّم
+     */
+    public function correctQuantity(Custody $custody, array $data, int $userId): Custody
+    {
+        return DB::transaction(function () use ($custody, $data, $userId): Custody {
+            $locked = $this->lock($custody);
+            $this->assertQuantityIsEditable($locked);
+
+            $difference = (int) $data['quantity'] - $locked->quantity;
+            $actionDate = $this->dateFrom($data);
+            $notes = $data['notes'] ?? 'تصحيح الكمية المسجلة';
+
+            if ($difference > 0) {
+                $this->growInStore($locked, $difference, $data['condition'] ?? CustodyCondition::Good->value, $actionDate, $userId, $notes);
+            } elseif ($difference < 0) {
+                $this->shrinkInStore($locked, -$difference, $actionDate, $userId, $notes);
+            }
+
+            return $this->find($locked->id);
+        });
+    }
+
+    /**
+     * تسليم كمية من مخزن العهد لموظف
      */
     public function assign(Custody $custody, int $employeeId, array $data, int $userId): Custody
     {
         return DB::transaction(function () use ($custody, $employeeId, $data, $userId): Custody {
-            $locked = Custody::whereKey($custody->id)->lockForUpdate()->firstOrFail();
+            $locked = $this->lock($custody);
+            $from = $this->holdingFor($locked, $data, [CustodyStatus::Available], 'لا يمكن تسليم العهدة لأنه لا توجد كمية منها في المخزن.');
 
-            if ($locked->status !== CustodyStatus::Available) {
-                throw new RuntimeException("لا يمكن تسليم العهدة لأن حالتها الحالية ({$locked->status->label()}) ليست متاحة.");
-            }
-
-            $actionDate = ! empty($data['action_date'])
-                ? Carbon::parse($data['action_date'])->toDateString()
-                : Carbon::today()->toDateString();
-            $condition = $data['condition'] ?? $locked->condition?->value ?? CustodyCondition::Good->value;
-
-            $locked->update([
-                'employee_id' => $employeeId,
-                'received_date' => $actionDate,
-                'return_date' => null,
-                'condition' => $condition,
-                'status' => CustodyStatus::Assigned->value,
-                'updated_by' => $userId,
-            ]);
-
-            $this->recordLog(
+            $this->relocate(
                 custody: $locked,
+                from: $from,
+                quantity: $this->piecesFrom($from, $data),
+                status: CustodyStatus::Assigned,
                 action: CustodyLogAction::Assigned,
-                actionDate: $actionDate,
-                performedBy: $userId,
+                actionDate: $this->dateFrom($data),
+                userId: $userId,
+                condition: $data['condition'] ?? $from->condition->value,
                 toEmployeeId: $employeeId,
-                condition: $condition,
                 notes: $data['notes'] ?? null
             );
 
@@ -257,109 +341,40 @@ class CustodyService
     }
 
     /**
-     * إرجاع عهدة من موظف (سواء لسجل العهد المتاحة، للصيانة/التلف، أو إرجاع فعلي للمخزن)
+     * إرجاع كمية من موظف إلى مخزن العهد أو الصيانة أو التالف، أو إرجاعها فعلياً إلى مخزن البضاعة الذي صُرفت منه
      */
     public function returnFromEmployee(Custody $custody, array $data, int $userId): Custody
     {
         return DB::transaction(function () use ($custody, $data, $userId): Custody {
-            $locked = Custody::whereKey($custody->id)->lockForUpdate()->firstOrFail();
+            $locked = $this->lock($custody);
 
-            if ($locked->status !== CustodyStatus::Assigned || $locked->employee_id === null) {
-                throw new RuntimeException('هذه العهدة ليست مُسلمة لموظف حالياً.');
-            }
-
-            $fromEmployeeId = (int) $locked->employee_id;
-            $actionDate = ! empty($data['action_date'])
-                ? Carbon::parse($data['action_date'])->toDateString()
-                : Carbon::today()->toDateString();
-            $condition = $data['condition'] ?? $locked->condition?->value ?? CustodyCondition::Good->value;
-            $returnToWarehouse = filter_var($data['return_to_warehouse'] ?? false, FILTER_VALIDATE_BOOLEAN);
-
-            if ($returnToWarehouse) {
-                if (! $locked->canReturnToWarehouse()) {
-                    throw new RuntimeException('لا يمكن إرجاع هذه العهدة للمخزن لأنها لم تُصرف من المخزن ولا ترتبط بصنف مخزني.');
-                }
-
-                $targetWarehouseId = ! empty($data['warehouse_id'])
-                    ? (int) $data['warehouse_id']
-                    : $locked->warehouse_id;
-
-                if ($targetWarehouseId === null) {
-                    throw new RuntimeException('يجب تحديد المخزن المستلم لإتمام عملية الإرجاع للمخزن.');
-                }
-
-                $this->stockMovementService->recordMovement(
-                    productId: (int) $locked->product_id,
-                    warehouseId: $targetWarehouseId,
-                    productUnitId: (int) $locked->product_unit_id,
-                    movementType: 'in',
-                    quantity: 1.0,
-                    unitCost: (float) $locked->estimated_value,
-                    reference: $locked,
-                    locationId: null,
-                    batchId: null,
-                    serialId: $locked->stock_serial_id ? (int) $locked->stock_serial_id : null,
-                    notes: $data['notes'] ?? "إرجاع عهدة ({$locked->code}) للمخزن",
-                    userId: $userId
-                );
-
-                if ($locked->stock_serial_id !== null) {
-                    StockSerial::whereKey($locked->stock_serial_id)->update([
-                        'status' => StockSerialStatus::IN_STOCK->value,
-                        'warehouse_id' => $targetWarehouseId,
-                    ]);
-                }
-
-                $locked->update([
-                    'employee_id' => null,
-                    'return_date' => $actionDate,
-                    'condition' => $condition,
-                    'warehouse_id' => $targetWarehouseId,
-                    'status' => CustodyStatus::ReturnedToWarehouse->value,
-                    'updated_by' => $userId,
-                ]);
-
-                $this->recordLog(
-                    custody: $locked,
-                    action: CustodyLogAction::ReturnedToWarehouse,
-                    actionDate: $actionDate,
-                    performedBy: $userId,
-                    fromEmployeeId: $fromEmployeeId,
-                    warehouseId: $targetWarehouseId,
-                    condition: $condition,
-                    notes: $data['notes'] ?? 'إرجاع العهدة إلى المخزن'
-                );
+            if (filter_var($data['return_to_warehouse'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
+                $this->returnToStock($locked, $data, $userId);
 
                 return $this->find($locked->id);
             }
 
-            // الإرجاع العادي إلى عهد الشركة (متاحة / تحت الصيانة / تالفة)
-            $targetStatus = $data['target_status'] ?? CustodyStatus::Available->value;
-            $allowedTargets = [
-                CustodyStatus::Available->value,
-                CustodyStatus::InMaintenance->value,
-                CustodyStatus::Damaged->value,
-            ];
+            $from = $this->holdingFor($locked, $data, [CustodyStatus::Assigned], 'هذه العهدة ليست مُسلمة لموظف حالياً.');
+            $targetStatus = CustodyStatus::tryFrom((string) ($data['target_status'] ?? CustodyStatus::Available->value));
+            $allowedTargets = [CustodyStatus::Available, CustodyStatus::InMaintenance, CustodyStatus::Damaged];
 
             if (! in_array($targetStatus, $allowedTargets, true)) {
                 throw new RuntimeException('الحالة المستهدفة بعد الإرجاع غير صالحة.');
             }
 
-            $locked->update([
-                'employee_id' => null,
-                'return_date' => $actionDate,
-                'condition' => $condition,
-                'status' => $targetStatus,
-                'updated_by' => $userId,
-            ]);
-
-            $this->recordLog(
+            $this->relocate(
                 custody: $locked,
-                action: CustodyLogAction::Returned,
-                actionDate: $actionDate,
-                performedBy: $userId,
-                fromEmployeeId: $fromEmployeeId,
-                condition: $condition,
+                from: $from,
+                quantity: $this->piecesFrom($from, $data),
+                status: $targetStatus,
+                action: match ($targetStatus) {
+                    CustodyStatus::InMaintenance => CustodyLogAction::MaintenanceIn,
+                    CustodyStatus::Damaged => CustodyLogAction::Damaged,
+                    default => CustodyLogAction::Returned,
+                },
+                actionDate: $this->dateFrom($data),
+                userId: $userId,
+                condition: $data['condition'] ?? $from->condition->value,
                 notes: $data['notes'] ?? null
             );
 
@@ -368,44 +383,28 @@ class CustodyService
     }
 
     /**
-     * نقل العهدة مباشرة من موظف إلى موظف آخر في خطوة واحدة
+     * نقل كمية مباشرة من موظف إلى موظف آخر في خطوة واحدة
      */
     public function transfer(Custody $custody, int $toEmployeeId, array $data, int $userId): Custody
     {
         return DB::transaction(function () use ($custody, $toEmployeeId, $data, $userId): Custody {
-            $locked = Custody::whereKey($custody->id)->lockForUpdate()->firstOrFail();
+            $locked = $this->lock($custody);
+            $from = $this->holdingFor($locked, $data, [CustodyStatus::Assigned], 'لا يمكن نقل العهدة لأنها ليست بعهدة موظف حالياً.');
 
-            if ($locked->status !== CustodyStatus::Assigned || $locked->employee_id === null) {
-                throw new RuntimeException('لا يمكن نقل العهدة لأنها ليست بعهدة موظف حالياً.');
-            }
-
-            $fromEmployeeId = (int) $locked->employee_id;
-
-            if ($fromEmployeeId === $toEmployeeId) {
+            if ($from->employee_id === $toEmployeeId) {
                 throw new RuntimeException('الموظف المستلم هو نفس الموظف الحالي للعهدة.');
             }
 
-            $actionDate = ! empty($data['action_date'])
-                ? Carbon::parse($data['action_date'])->toDateString()
-                : Carbon::today()->toDateString();
-            $condition = $data['condition'] ?? $locked->condition?->value ?? CustodyCondition::Good->value;
-
-            $locked->update([
-                'employee_id' => $toEmployeeId,
-                'received_date' => $actionDate,
-                'return_date' => null,
-                'condition' => $condition,
-                'updated_by' => $userId,
-            ]);
-
-            $this->recordLog(
+            $this->relocate(
                 custody: $locked,
+                from: $from,
+                quantity: $this->piecesFrom($from, $data),
+                status: CustodyStatus::Assigned,
                 action: CustodyLogAction::Transferred,
-                actionDate: $actionDate,
-                performedBy: $userId,
-                fromEmployeeId: $fromEmployeeId,
+                actionDate: $this->dateFrom($data),
+                userId: $userId,
+                condition: $data['condition'] ?? $from->condition->value,
                 toEmployeeId: $toEmployeeId,
-                condition: $condition,
                 notes: $data['notes'] ?? null
             );
 
@@ -414,39 +413,28 @@ class CustodyService
     }
 
     /**
-     * إرسال العهدة إلى الصيانة
+     * إرسال كمية إلى الصيانة
      */
     public function sendToMaintenance(Custody $custody, array $data, int $userId): Custody
     {
         return DB::transaction(function () use ($custody, $data, $userId): Custody {
-            $locked = Custody::whereKey($custody->id)->lockForUpdate()->firstOrFail();
+            $locked = $this->lock($custody);
+            $from = $this->holdingFor(
+                $locked,
+                $data,
+                [CustodyStatus::Available, CustodyStatus::Assigned, CustodyStatus::Damaged],
+                'لا توجد كمية من العهدة يمكن إرسالها للصيانة.'
+            );
 
-            $allowed = [CustodyStatus::Available, CustodyStatus::Assigned, CustodyStatus::Damaged];
-            if (! in_array($locked->status, $allowed, true)) {
-                throw new RuntimeException("لا يمكن إرسال العهدة للصيانة في حالتها الحالية ({$locked->status->label()}).");
-            }
-
-            $fromEmployeeId = $locked->employee_id ? (int) $locked->employee_id : null;
-            $actionDate = ! empty($data['action_date'])
-                ? Carbon::parse($data['action_date'])->toDateString()
-                : Carbon::today()->toDateString();
-            $condition = $data['condition'] ?? $locked->condition?->value ?? CustodyCondition::Fair->value;
-
-            $locked->update([
-                'employee_id' => null,
-                'return_date' => $fromEmployeeId ? $actionDate : $locked->return_date,
-                'condition' => $condition,
-                'status' => CustodyStatus::InMaintenance->value,
-                'updated_by' => $userId,
-            ]);
-
-            $this->recordLog(
+            $this->relocate(
                 custody: $locked,
+                from: $from,
+                quantity: $this->piecesFrom($from, $data),
+                status: CustodyStatus::InMaintenance,
                 action: CustodyLogAction::MaintenanceIn,
-                actionDate: $actionDate,
-                performedBy: $userId,
-                fromEmployeeId: $fromEmployeeId,
-                condition: $condition,
+                actionDate: $this->dateFrom($data),
+                userId: $userId,
+                condition: $data['condition'] ?? $from->condition->value,
                 notes: $data['notes'] ?? null
             );
 
@@ -455,47 +443,33 @@ class CustodyService
     }
 
     /**
-     * استلام العهدة من الصيانة (وإعادتها متاحة أو تسليمها مباشرة لموظف)
+     * استلام كمية من الصيانة (وإعادتها للمخزن أو تسليمها مباشرة لموظف)
      */
     public function returnFromMaintenance(Custody $custody, array $data, int $userId): Custody
     {
         return DB::transaction(function () use ($custody, $data, $userId): Custody {
-            $locked = Custody::whereKey($custody->id)->lockForUpdate()->firstOrFail();
-
-            if ($locked->status !== CustodyStatus::InMaintenance) {
-                throw new RuntimeException('هذه العهدة ليست تحت الصيانة حالياً.');
-            }
-
-            $actionDate = ! empty($data['action_date'])
-                ? Carbon::parse($data['action_date'])->toDateString()
-                : Carbon::today()->toDateString();
-            $condition = $data['condition'] ?? CustodyCondition::Good->value;
+            $locked = $this->lock($custody);
+            $from = $this->holdingFor($locked, $data, [CustodyStatus::InMaintenance], 'هذه العهدة ليست تحت الصيانة حالياً.');
             $assignEmployeeId = ! empty($data['employee_id']) ? (int) $data['employee_id'] : null;
 
             $newStatus = $assignEmployeeId
-                ? CustodyStatus::Assigned->value
-                : ($data['target_status'] ?? CustodyStatus::Available->value);
+                ? CustodyStatus::Assigned
+                : CustodyStatus::tryFrom((string) ($data['target_status'] ?? CustodyStatus::Available->value));
 
-            if (! $assignEmployeeId && ! in_array($newStatus, [CustodyStatus::Available->value, CustodyStatus::Damaged->value], true)) {
+            if (! $assignEmployeeId && ! in_array($newStatus, [CustodyStatus::Available, CustodyStatus::Damaged], true)) {
                 throw new RuntimeException('الحالة المستهدفة بعد الصيانة يجب أن تكون متاحة أو تالفة.');
             }
 
-            $locked->update([
-                'employee_id' => $assignEmployeeId,
-                'received_date' => $assignEmployeeId ? $actionDate : $locked->received_date,
-                'return_date' => $assignEmployeeId ? null : $locked->return_date,
-                'condition' => $condition,
-                'status' => $newStatus,
-                'updated_by' => $userId,
-            ]);
-
-            $this->recordLog(
+            $this->relocate(
                 custody: $locked,
+                from: $from,
+                quantity: $this->piecesFrom($from, $data),
+                status: $newStatus,
                 action: CustodyLogAction::MaintenanceOut,
-                actionDate: $actionDate,
-                performedBy: $userId,
+                actionDate: $this->dateFrom($data),
+                userId: $userId,
+                condition: $data['condition'] ?? CustodyCondition::Good->value,
                 toEmployeeId: $assignEmployeeId,
-                condition: $condition,
                 notes: $data['notes'] ?? null
             );
 
@@ -504,37 +478,27 @@ class CustodyService
     }
 
     /**
-     * تسجيل تلف العهدة
+     * تسجيل تلف كمية
      */
     public function markAsDamaged(Custody $custody, array $data, int $userId): Custody
     {
         return DB::transaction(function () use ($custody, $data, $userId): Custody {
-            $locked = Custody::whereKey($custody->id)->lockForUpdate()->firstOrFail();
+            $locked = $this->lock($custody);
+            $from = $this->holdingFor(
+                $locked,
+                $data,
+                [CustodyStatus::Available, CustodyStatus::Assigned, CustodyStatus::InMaintenance],
+                'لا توجد كمية من العهدة يمكن تسجيل تلفها.'
+            );
 
-            $allowed = [CustodyStatus::Available, CustodyStatus::Assigned, CustodyStatus::InMaintenance];
-            if (! in_array($locked->status, $allowed, true)) {
-                throw new RuntimeException("لا يمكن تسجيل التلف للعهدة في حالتها الحالية ({$locked->status->label()}).");
-            }
-
-            $fromEmployeeId = $locked->employee_id ? (int) $locked->employee_id : null;
-            $actionDate = ! empty($data['action_date'])
-                ? Carbon::parse($data['action_date'])->toDateString()
-                : Carbon::today()->toDateString();
-
-            $locked->update([
-                'employee_id' => null,
-                'return_date' => $fromEmployeeId ? $actionDate : $locked->return_date,
-                'condition' => CustodyCondition::Poor->value,
-                'status' => CustodyStatus::Damaged->value,
-                'updated_by' => $userId,
-            ]);
-
-            $this->recordLog(
+            $this->relocate(
                 custody: $locked,
+                from: $from,
+                quantity: $this->piecesFrom($from, $data),
+                status: CustodyStatus::Damaged,
                 action: CustodyLogAction::Damaged,
-                actionDate: $actionDate,
-                performedBy: $userId,
-                fromEmployeeId: $fromEmployeeId,
+                actionDate: $this->dateFrom($data),
+                userId: $userId,
                 condition: CustodyCondition::Poor->value,
                 notes: $data['notes'] ?? null
             );
@@ -544,37 +508,28 @@ class CustodyService
     }
 
     /**
-     * تسجيل فقدان العهدة
+     * تسجيل فقدان كمية
      */
     public function markAsLost(Custody $custody, array $data, int $userId): Custody
     {
         return DB::transaction(function () use ($custody, $data, $userId): Custody {
-            $locked = Custody::whereKey($custody->id)->lockForUpdate()->firstOrFail();
+            $locked = $this->lock($custody);
+            $from = $this->holdingFor(
+                $locked,
+                $data,
+                [CustodyStatus::Available, CustodyStatus::Assigned, CustodyStatus::InMaintenance],
+                'لا توجد كمية من العهدة يمكن تسجيل فقدانها.'
+            );
 
-            $allowed = [CustodyStatus::Available, CustodyStatus::Assigned, CustodyStatus::InMaintenance];
-            if (! in_array($locked->status, $allowed, true)) {
-                throw new RuntimeException("لا يمكن تسجيل الفقدان للعهدة في حالتها الحالية ({$locked->status->label()}).");
-            }
-
-            $fromEmployeeId = $locked->employee_id ? (int) $locked->employee_id : null;
-            $actionDate = ! empty($data['action_date'])
-                ? Carbon::parse($data['action_date'])->toDateString()
-                : Carbon::today()->toDateString();
-
-            $locked->update([
-                'employee_id' => null,
-                'return_date' => null,
-                'status' => CustodyStatus::Lost->value,
-                'updated_by' => $userId,
-            ]);
-
-            $this->recordLog(
+            $this->relocate(
                 custody: $locked,
+                from: $from,
+                quantity: $this->piecesFrom($from, $data),
+                status: CustodyStatus::Lost,
                 action: CustodyLogAction::Lost,
-                actionDate: $actionDate,
-                performedBy: $userId,
-                fromEmployeeId: $fromEmployeeId,
-                condition: $locked->condition?->value,
+                actionDate: $this->dateFrom($data),
+                userId: $userId,
+                condition: $from->condition->value,
                 notes: $data['notes'] ?? null
             );
 
@@ -583,33 +538,28 @@ class CustodyService
     }
 
     /**
-     * تكهين / استبعاد العهدة نهائياً من الخدمة
+     * استبعاد كمية نهائياً من الخدمة، أو تسجيل أنها استُهلكت عند الموظف ولا تُرد (زي، أحذية سلامة...)
      */
     public function retire(Custody $custody, array $data, int $userId): Custody
     {
         return DB::transaction(function () use ($custody, $data, $userId): Custody {
-            $locked = Custody::whereKey($custody->id)->lockForUpdate()->firstOrFail();
+            $locked = $this->lock($custody);
+            $from = $this->holdingFor(
+                $locked,
+                $data,
+                [CustodyStatus::Available, CustodyStatus::Damaged, CustodyStatus::InMaintenance, CustodyStatus::Assigned],
+                'لا توجد كمية من العهدة يمكن استبعادها.'
+            );
 
-            $allowed = [CustodyStatus::Available, CustodyStatus::Damaged, CustodyStatus::InMaintenance];
-            if (! in_array($locked->status, $allowed, true)) {
-                throw new RuntimeException("لا يمكن تكهين العهدة في حالتها الحالية ({$locked->status->label()}). يجب إرجاعها أولاً إذا كانت بعهدة موظف.");
-            }
-
-            $actionDate = ! empty($data['action_date'])
-                ? Carbon::parse($data['action_date'])->toDateString()
-                : Carbon::today()->toDateString();
-
-            $locked->update([
-                'status' => CustodyStatus::Retired->value,
-                'updated_by' => $userId,
-            ]);
-
-            $this->recordLog(
+            $this->relocate(
                 custody: $locked,
-                action: CustodyLogAction::Retired,
-                actionDate: $actionDate,
-                performedBy: $userId,
-                condition: $locked->condition?->value,
+                from: $from,
+                quantity: $this->piecesFrom($from, $data),
+                status: CustodyStatus::Retired,
+                action: $from->status === CustodyStatus::Assigned ? CustodyLogAction::Consumed : CustodyLogAction::Retired,
+                actionDate: $this->dateFrom($data),
+                userId: $userId,
+                condition: $from->condition->value,
                 notes: $data['notes'] ?? null
             );
 
@@ -618,14 +568,129 @@ class CustodyService
     }
 
     /**
-     * تحويل بنود إذن صرف مخزني مرحّل (PurchaseIssue) إلى عهد عينية على موظف
+     * تسليم عدة أصناف لموظف واحد في عملية واحدة: إما تُسلَّم كلها أو لا يُسلَّم شيء
+     *
+     * @param  array<int, array{custody_id: int, holding_id?: int|null, quantity?: int|null}>  $lines
+     */
+    public function assignManyToEmployee(int $employeeId, array $lines, array $data, int $userId): void
+    {
+        DB::transaction(function () use ($employeeId, $lines, $data, $userId): void {
+            foreach (collect($lines)->sortBy('custody_id') as $line) {
+                $this->assign(Custody::findOrFail((int) $line['custody_id']), $employeeId, [
+                    'holding_id' => $line['holding_id'] ?? null,
+                    'quantity' => $line['quantity'] ?? null,
+                    'action_date' => $data['action_date'] ?? null,
+                    'notes' => $data['notes'] ?? null,
+                ], $userId);
+            }
+        });
+    }
+
+    /**
+     * توزيع صنف واحد على عدة موظفين في عملية واحدة: إما يُسلَّم لهم كلهم أو لا يُسلَّم شيء
+     *
+     * @param  array<int, array{employee_id: int, quantity: int}>  $lines
+     */
+    public function assignToMany(Custody $custody, array $lines, array $data, int $userId): Custody
+    {
+        return DB::transaction(function () use ($custody, $lines, $data, $userId): Custody {
+            $locked = $this->lock($custody);
+            $from = $this->holdingFor($locked, $data, [CustodyStatus::Available], 'لا يمكن تسليم العهدة لأنه لا توجد كمية منها في المخزن.');
+            $total = (int) array_sum(array_column($lines, 'quantity'));
+
+            if ($total > $from->quantity) {
+                throw new RuntimeException("مجموع الكميات ({$total}) أكبر من الموجود في المخزن ({$from->quantity}).");
+            }
+
+            foreach ($lines as $line) {
+                $this->assign($locked, (int) $line['employee_id'], [
+                    'holding_id' => $from->id,
+                    'quantity' => $line['quantity'],
+                    'action_date' => $data['action_date'] ?? null,
+                    'notes' => $data['notes'] ?? null,
+                ], $userId);
+            }
+
+            return $this->find($locked->id);
+        });
+    }
+
+    /**
+     * استلام عهد الموظف دفعة واحدة، ولكل سطر نتيجته
+     *
+     * @param  array<int, array{holding_id: int, quantity: int, outcome: string, condition?: string|null}>  $lines
+     */
+    public function receiveFromEmployee(int $employeeId, array $lines, array $data, int $userId): void
+    {
+        $this->receiveLines(CustodyHolding::heldBy($employeeId), $lines, $data, $userId);
+    }
+
+    /**
+     * استلام صنف واحد ممن هو عندهم، من موظف أو أكثر
+     *
+     * @param  array<int, array{holding_id: int, quantity: int, outcome: string, condition?: string|null}>  $lines
+     */
+    public function receiveCustody(Custody $custody, array $lines, array $data, int $userId): Custody
+    {
+        $this->receiveLines(
+            CustodyHolding::where('custody_id', $custody->id)->where('status', CustodyStatus::Assigned->value),
+            $lines,
+            $data,
+            $userId
+        );
+
+        return $this->find($custody->id);
+    }
+
+    /**
+     * نتيجة كل سطر: سليمة أو صيانة أو تالفة أو مفقودة أو مستهلكة أو لمخزن البضاعة.
+     * يجوز تكرار نفس الجزء بأكثر من نتيجة: من ثلاث قطع اثنتان سليمتان وواحدة مفقودة
+     *
+     * @param  Builder<CustodyHolding>  $receivable  ما يجوز الاستلام منه
+     * @param  array<int, array{holding_id: int, quantity: int, outcome: string, condition?: string|null}>  $lines
+     */
+    protected function receiveLines(Builder $receivable, array $lines, array $data, int $userId): void
+    {
+        DB::transaction(function () use ($receivable, $lines, $data, $userId): void {
+            $holdings = $receivable
+                ->with('custody')
+                ->whereIn('id', array_column($lines, 'holding_id'))
+                ->get()
+                ->keyBy('id');
+
+            foreach (collect($lines)->sortBy(fn (array $line): int => $holdings->get($line['holding_id'])?->custody_id ?? 0) as $line) {
+                $custody = $holdings->get($line['holding_id'])?->custody
+                    ?? throw new RuntimeException('إحدى العهد لم تعد عند الموظف؛ حدّث الصفحة ثم أعد المحاولة.');
+
+                $movement = [
+                    'holding_id' => $line['holding_id'],
+                    'quantity' => $line['quantity'],
+                    'condition' => $line['condition'] ?? null,
+                    'action_date' => $data['action_date'] ?? null,
+                    'notes' => $data['notes'] ?? null,
+                ];
+
+                match ($line['outcome']) {
+                    'available', 'in_maintenance' => $this->returnFromEmployee($custody, [...$movement, 'target_status' => $line['outcome']], $userId),
+                    'returned_to_warehouse' => $this->returnFromEmployee($custody, [...$movement, 'return_to_warehouse' => true], $userId),
+                    'damaged' => $this->markAsDamaged($custody, $movement, $userId),
+                    'lost' => $this->markAsLost($custody, $movement, $userId),
+                    'consumed' => $this->retire($custody, $movement, $userId),
+                    default => throw new RuntimeException('نتيجة الاستلام غير معروفة.'),
+                };
+            }
+        });
+    }
+
+    /**
+     * تحويل بنود إذن صرف مخزني مرحّل (PurchaseIssue) إلى عهد عينية بكمياتها، على موظف أو في مخزن العهد لتوزيعها لاحقاً
      * بدون أي خصم مخزني مزدوج، ومع ربطها بالمخزن لإتاحة الإرجاع للمخزن مستقبلاً
      *
      * @return Collection<int, Custody>
      */
     public function createFromPurchaseIssue(
         int $purchaseIssueId,
-        int $employeeId,
+        ?int $employeeId,
         array $data,
         int $userId
     ): Collection {
@@ -641,7 +706,7 @@ class CustodyService
                 throw new RuntimeException('يجب أن يكون إذن الصرف المخزني مؤكداً (منصرفاً) قبل تسجيله كعهدة.');
             }
 
-            $employee = Employee::findOrFail($employeeId);
+            $employee = $employeeId !== null ? Employee::findOrFail($employeeId) : null;
             $categoryId = ! empty($data['category_id']) ? (int) $data['category_id'] : null;
             $condition = $data['condition'] ?? CustodyCondition::New->value;
             $actionDate = ! empty($data['received_date'])
@@ -663,11 +728,10 @@ class CustodyService
             $createdCustodies = collect();
 
             foreach ($items as $item) {
-                $existingCount = Custody::where('purchase_issue_item_id', $item->id)->count();
                 $productName = $item->product?->name ?? 'صنف مخزني';
                 $unitCost = (float) ($item->unit_cost ?? 0);
 
-                // حالة الأصناف المتتبعة برقم تسلسلي (Serial)
+                // حالة الأصناف المتتبعة برقم تسلسلي (Serial): كل رقم عهدة مستقلة
                 if ($item->serials && $item->serials->isNotEmpty()) {
                     $existingSerialIds = Custody::where('purchase_issue_item_id', $item->id)
                         ->whereNotNull('stock_serial_id')
@@ -681,10 +745,11 @@ class CustodyService
                             continue;
                         }
 
-                        $custody = $this->createSingleIssueCustody(
+                        $createdCustodies->push($this->createIssueCustody(
                             issue: $issue,
                             item: $item,
-                            employeeId: (int) $employee->id,
+                            quantity: 1,
+                            employeeId: $employee?->id,
                             categoryId: $categoryId,
                             itemName: $productName,
                             referenceNumber: $serial->serial_number,
@@ -694,40 +759,38 @@ class CustodyService
                             actionDate: $actionDate,
                             notes: $data['notes'] ?? "مصروفة بموجب إذن صرف رقم {$issue->issue_number}",
                             userId: $userId
-                        );
-
-                        $createdCustodies->push($custody);
+                        ));
                     }
 
                     continue;
                 }
 
-                // حالة الأصناف غير المتتبعة بسيريال (إنشاء عهدة لكل وحدة عددية متبقية)
-                $totalUnits = (int) round((float) $item->quantity);
-                $remainingUnits = max(0, $totalUnits - $existingCount);
+                // حالة الأصناف غير المتتبعة بسيريال: عهدة واحدة بالكمية التي لم تُسجَّل بعد
+                $issuedQuantity = (float) $item->quantity;
+                if (floor($issuedQuantity) !== $issuedQuantity) {
+                    throw new RuntimeException("كمية الصنف ({$productName}) فيها كسر، والعهدة تُسجَّل بالقطعة الكاملة. اترك هذا البند دون تحديد.");
+                }
 
-                if ($remainingUnits <= 0) {
+                $remainingQuantity = (int) $issuedQuantity - (int) Custody::where('purchase_issue_item_id', $item->id)->sum('quantity');
+                if ($remainingQuantity <= 0) {
                     continue;
                 }
 
-                for ($i = 0; $i < $remainingUnits; $i++) {
-                    $custody = $this->createSingleIssueCustody(
-                        issue: $issue,
-                        item: $item,
-                        employeeId: (int) $employee->id,
-                        categoryId: $categoryId,
-                        itemName: $productName,
-                        referenceNumber: null,
-                        stockSerialId: null,
-                        estimatedValue: $unitCost,
-                        condition: $condition,
-                        actionDate: $actionDate,
-                        notes: $data['notes'] ?? "مصروفة بموجب إذن صرف رقم {$issue->issue_number}",
-                        userId: $userId
-                    );
-
-                    $createdCustodies->push($custody);
-                }
+                $createdCustodies->push($this->createIssueCustody(
+                    issue: $issue,
+                    item: $item,
+                    quantity: $remainingQuantity,
+                    employeeId: $employee?->id,
+                    categoryId: $categoryId,
+                    itemName: $productName,
+                    referenceNumber: null,
+                    stockSerialId: null,
+                    estimatedValue: $unitCost,
+                    condition: $condition,
+                    actionDate: $actionDate,
+                    notes: $data['notes'] ?? "مصروفة بموجب إذن صرف رقم {$issue->issue_number}",
+                    userId: $userId
+                ));
             }
 
             if ($createdCustodies->isEmpty()) {
@@ -739,6 +802,14 @@ class CustodyService
     }
 
     /**
+     * عدد القطع التي في ذمة الموظف الآن
+     */
+    public function piecesHeldBy(int $employeeId): int
+    {
+        return (int) CustodyHolding::heldBy($employeeId)->sum('quantity');
+    }
+
+    /**
      * فحص حالة إخلاء الطرف للموظف (العهد المفتوحة بذمته حالياً)
      *
      * @return array{
@@ -746,38 +817,75 @@ class CustodyService
      *     is_clear: bool,
      *     active_custodies_count: int,
      *     total_estimated_value: float,
-     *     custodies: \Illuminate\Database\Eloquent\Collection<int, Custody>
+     *     custodies: \Illuminate\Database\Eloquent\Collection<int, Custody>,
+     *     holdings: \Illuminate\Database\Eloquent\Collection<int, CustodyHolding>
      * }
      */
     public function getEmployeeClearanceStatus(int $employeeId): array
     {
-        $activeCustodies = Custody::query()
-            ->with(['category', 'warehouse'])
-            ->assignedTo($employeeId)
+        $holdings = CustodyHolding::heldBy($employeeId)
+            ->with(['custody.category', 'custody.warehouse'])
             ->orderBy('received_date')
+            ->orderBy('id')
+            ->get();
+
+        $custodies = Custody::query()
+            ->with([
+                'category',
+                'warehouse',
+                'holdings' => fn ($query) => $query
+                    ->where('employee_id', $employeeId)
+                    ->where('status', CustodyStatus::Assigned->value),
+            ])
+            ->assignedTo($employeeId)
+            ->orderBy('id')
             ->get();
 
         return [
             'employee_id' => $employeeId,
-            'is_clear' => $activeCustodies->isEmpty(),
-            'active_custodies_count' => $activeCustodies->count(),
-            'total_estimated_value' => round((float) $activeCustodies->sum('estimated_value'), 2),
-            'custodies' => $activeCustodies,
+            'is_clear' => $holdings->isEmpty(),
+            'active_custodies_count' => (int) $holdings->sum('quantity'),
+            'total_estimated_value' => round((float) $holdings->sum(
+                fn (CustodyHolding $holding): float => $holding->quantity * (float) $holding->custody->estimated_value
+            ), 2),
+            'custodies' => $custodies,
+            'holdings' => $holdings,
         ];
     }
 
     /**
-     * ملخص إحصائي سريع للوحة تحكم العهد
+     * كل ما خرج من ذمة الموظف ونتيجته (سليم، تالف، مفقود، منقول لغيره...) لورقة إخلاء الطرف
+     *
+     * @return \Illuminate\Database\Eloquent\Collection<int, CustodyLog>
+     */
+    public function getEmployeeSettlements(int $employeeId): \Illuminate\Database\Eloquent\Collection
+    {
+        return CustodyLog::query()
+            ->where('from_employee_id', $employeeId)
+            ->with(['custody' => fn ($query) => $query->withTrashed(), 'toEmployee', 'warehouse'])
+            ->orderBy('action_date')
+            ->orderBy('id')
+            ->get();
+    }
+
+    /**
+     * ملخص إحصائي سريع للوحة تحكم العهد (بعدد القطع)
      *
      * @return array<string, mixed>
      */
     public function getSummary(): array
     {
-        $counts = Custody::query()
-            ->select('status', DB::raw('COUNT(*) as total_count'), DB::raw('COALESCE(SUM(estimated_value), 0) as total_value'))
-            ->groupBy('status')
+        $counts = DB::table('hr_custody_holdings as holdings')
+            ->join('hr_custodies as custodies', 'custodies.id', '=', 'holdings.custody_id')
+            ->whereNull('custodies.deleted_at')
+            ->select(
+                'holdings.status',
+                DB::raw('SUM(holdings.quantity) as total_count'),
+                DB::raw('COALESCE(SUM(holdings.quantity * custodies.estimated_value), 0) as total_value')
+            )
+            ->groupBy('holdings.status')
             ->get()
-            ->keyBy(fn ($row) => $row->status instanceof CustodyStatus ? $row->status->value : (string) $row->status);
+            ->keyBy('status');
 
         $byStatus = [];
         $totalCount = 0;
@@ -811,10 +919,327 @@ class CustodyService
         ];
     }
 
-    protected function createSingleIssueCustody(
+    // ==========================
+    // أدوات داخلية
+    // ==========================
+
+    /**
+     * قفل العهدة أول خطوة في كل حركة، فلا تُسلَّم القطعة نفسها مرتين من جهازين
+     */
+    protected function lock(Custody $custody): Custody
+    {
+        return Custody::whereKey($custody->id)->lockForUpdate()->firstOrFail();
+    }
+
+    /**
+     * الجزء الذي تخرج منه الحركة. إن لم يُحدَّد وكان المكان المناسب واحداً يُؤخذ منه مباشرة
+     *
+     * @param  array<int, CustodyStatus>  $allowed
+     */
+    protected function holdingFor(Custody $custody, array $data, array $allowed, string $refusal): CustodyHolding
+    {
+        $holdings = $custody->holdings()->get();
+
+        if (! empty($data['holding_id'])) {
+            $holding = $holdings->firstWhere('id', (int) $data['holding_id'])
+                ?? throw new RuntimeException('هذه الكمية لم تعد في مكانها؛ حدّث الصفحة ثم أعد المحاولة.');
+
+            return in_array($holding->status, $allowed, true) ? $holding : throw new RuntimeException($refusal);
+        }
+
+        $candidates = $holdings->filter(fn (CustodyHolding $holding): bool => in_array($holding->status, $allowed, true));
+
+        return match ($candidates->count()) {
+            0 => throw new RuntimeException($refusal),
+            1 => $candidates->first(),
+            default => throw new RuntimeException('كمية العهدة موزعة على أكثر من مكان؛ حدّد الجزء المقصود.'),
+        };
+    }
+
+    protected function piecesFrom(CustodyHolding $holding, array $data): int
+    {
+        $quantity = $data['quantity'] ?? ($holding->quantity === 1 ? 1 : null);
+
+        if ($quantity === null) {
+            throw new RuntimeException('حدّد الكمية المطلوبة.');
+        }
+
+        $quantity = (int) $quantity;
+
+        if ($quantity < 1 || $quantity > $holding->quantity) {
+            throw new RuntimeException("الكمية المطلوبة ({$quantity}) غير متوفرة؛ الموجود {$holding->quantity} فقط.");
+        }
+
+        return $quantity;
+    }
+
+    /**
+     * نقل عدد من القطع من مكان إلى مكان مع تسجيل الحركة
+     */
+    protected function relocate(
+        Custody $custody,
+        CustodyHolding $from,
+        int $quantity,
+        CustodyStatus $status,
+        CustodyLogAction $action,
+        string $actionDate,
+        int $userId,
+        string $condition,
+        ?int $toEmployeeId = null,
+        ?int $warehouseId = null,
+        ?string $notes = null
+    ): void {
+        $fromEmployeeId = $from->employee_id;
+        $receivedDate = $from->received_date?->toDateString();
+
+        if ($receivedDate !== null && $actionDate < $receivedDate) {
+            throw new RuntimeException("تاريخ الحركة ({$actionDate}) قبل تاريخ استلام الموظف لعهدة ({$custody->item_name}) في {$receivedDate}.");
+        }
+
+        // تاريخ الإرجاع يخص ما رجع من موظف، والمفقود لم يرجع
+        $returnDate = match (true) {
+            $status === CustodyStatus::Assigned, $status === CustodyStatus::Lost => null,
+            $fromEmployeeId !== null => $actionDate,
+            default => $from->return_date?->toDateString(),
+        };
+
+        $this->take($from, $quantity);
+        $this->place($custody, $quantity, $status, $condition, $toEmployeeId, $warehouseId, $toEmployeeId ? $actionDate : null, $returnDate);
+
+        $custody->update(['updated_by' => $userId]);
+
+        $this->recordLog(
+            custody: $custody,
+            action: $action,
+            quantity: $quantity,
+            actionDate: $actionDate,
+            performedBy: $userId,
+            fromEmployeeId: $fromEmployeeId,
+            toEmployeeId: $toEmployeeId,
+            warehouseId: $warehouseId,
+            condition: $condition,
+            notes: $notes
+        );
+    }
+
+    protected function take(CustodyHolding $holding, int $quantity): void
+    {
+        if ($quantity === $holding->quantity) {
+            $holding->delete();
+
+            return;
+        }
+
+        $holding->update(['quantity' => $holding->quantity - $quantity]);
+    }
+
+    /**
+     * القطع المتطابقة في المكان والحالة تُجمع في سطر واحد، وما استلمه الموظف في تاريخ آخر يبقى سطراً مستقلاً
+     */
+    protected function place(
+        Custody $custody,
+        int $quantity,
+        CustodyStatus $status,
+        string $condition,
+        ?int $employeeId = null,
+        ?int $warehouseId = null,
+        ?string $receivedDate = null,
+        ?string $returnDate = null
+    ): CustodyHolding {
+        $holding = $custody->holdings()
+            ->where('status', $status->value)
+            ->where('condition', $condition)
+            ->where('employee_id', $employeeId)
+            ->where('warehouse_id', $warehouseId)
+            ->where('received_date', $receivedDate)
+            ->first();
+
+        if ($holding !== null) {
+            $holding->update([
+                'quantity' => $holding->quantity + $quantity,
+                'return_date' => $returnDate ?? $holding->return_date,
+            ]);
+
+            return $holding;
+        }
+
+        return CustodyHolding::create([
+            'custody_id' => $custody->id,
+            'status' => $status->value,
+            'employee_id' => $employeeId,
+            'warehouse_id' => $warehouseId,
+            'condition' => $condition,
+            'quantity' => $quantity,
+            'received_date' => $receivedDate,
+            'return_date' => $returnDate,
+        ]);
+    }
+
+    /**
+     * أول دخول للعهدة: كل كميتها في مخزن العهد
+     */
+    protected function openInStore(
+        Custody $custody,
+        int $quantity,
+        string $condition,
+        string $actionDate,
+        int $userId,
+        ?string $notes,
+        ?int $warehouseId = null
+    ): CustodyHolding {
+        $holding = $this->place($custody, $quantity, CustodyStatus::Available, $condition);
+
+        $this->recordLog(
+            custody: $custody,
+            action: CustodyLogAction::Created,
+            quantity: $quantity,
+            actionDate: $actionDate,
+            performedBy: $userId,
+            warehouseId: $warehouseId,
+            condition: $condition,
+            notes: $notes
+        );
+
+        return $holding;
+    }
+
+    protected function growInStore(Custody $custody, int $quantity, string $condition, string $actionDate, int $userId, ?string $notes): void
+    {
+        $this->place($custody, $quantity, CustodyStatus::Available, $condition);
+        $custody->update(['quantity' => $custody->quantity + $quantity, 'updated_by' => $userId]);
+
+        $this->recordLog(
+            custody: $custody,
+            action: CustodyLogAction::QuantityAdded,
+            quantity: $quantity,
+            actionDate: $actionDate,
+            performedBy: $userId,
+            condition: $condition,
+            notes: $notes
+        );
+    }
+
+    protected function shrinkInStore(Custody $custody, int $quantity, string $actionDate, int $userId, ?string $notes): void
+    {
+        $inStore = $custody->holdings()->where('status', CustodyStatus::Available->value)->get();
+        $available = (int) $inStore->sum('quantity');
+
+        if ($quantity > $available) {
+            $minimum = $custody->quantity - $available;
+            throw new RuntimeException("لا يمكن إنقاص الكمية عن {$minimum}؛ هذا العدد خرج من المخزن بحركات مسجلة.");
+        }
+
+        $remaining = $quantity;
+        foreach ($inStore->reverse() as $holding) {
+            if ($remaining === 0) {
+                break;
+            }
+
+            $pieces = min($remaining, $holding->quantity);
+            $this->take($holding, $pieces);
+            $remaining -= $pieces;
+        }
+
+        $custody->update(['quantity' => $custody->quantity - $quantity, 'updated_by' => $userId]);
+
+        $this->recordLog(
+            custody: $custody,
+            action: CustodyLogAction::QuantityReduced,
+            quantity: $quantity,
+            actionDate: $actionDate,
+            performedBy: $userId,
+            notes: $notes
+        );
+    }
+
+    /**
+     * إرجاع فعلي إلى مخزن البضاعة الذي صُرفت منه، من الموظف مباشرة أو من مخزن العهد
+     */
+    protected function returnToStock(Custody $custody, array $data, int $userId): void
+    {
+        if (! $custody->canReturnToWarehouse()) {
+            throw new RuntimeException('لا يمكن إرجاع هذه العهدة للمخزن لأنها لم تُصرف من المخزن ولا ترتبط بصنف مخزني.');
+        }
+
+        $from = $this->holdingFor(
+            $custody,
+            $data,
+            [CustodyStatus::Assigned, CustodyStatus::Available],
+            'لا توجد كمية من العهدة يمكن إرجاعها لمخزن البضاعة.'
+        );
+        $quantity = $this->piecesFrom($from, $data);
+        $warehouseId = ! empty($data['warehouse_id']) ? (int) $data['warehouse_id'] : $custody->warehouse_id;
+
+        if ($warehouseId === null) {
+            throw new RuntimeException('يجب تحديد المخزن المستلم لإتمام عملية الإرجاع للمخزن.');
+        }
+
+        $this->stockMovementService->recordMovement(
+            productId: (int) $custody->product_id,
+            warehouseId: $warehouseId,
+            productUnitId: (int) $custody->product_unit_id,
+            movementType: 'in',
+            quantity: (float) $quantity,
+            unitCost: (float) $custody->estimated_value,
+            reference: $custody,
+            locationId: null,
+            batchId: null,
+            serialId: $custody->stock_serial_id ? (int) $custody->stock_serial_id : null,
+            notes: $data['notes'] ?? "إرجاع عهدة ({$custody->code}) للمخزن",
+            userId: $userId
+        );
+
+        if ($custody->stock_serial_id !== null) {
+            StockSerial::whereKey($custody->stock_serial_id)->update([
+                'status' => StockSerialStatus::IN_STOCK->value,
+                'warehouse_id' => $warehouseId,
+            ]);
+        }
+
+        $this->relocate(
+            custody: $custody,
+            from: $from,
+            quantity: $quantity,
+            status: CustodyStatus::ReturnedToWarehouse,
+            action: CustodyLogAction::ReturnedToWarehouse,
+            actionDate: $this->dateFrom($data),
+            userId: $userId,
+            condition: $data['condition'] ?? $from->condition->value,
+            warehouseId: $warehouseId,
+            notes: $data['notes'] ?? 'إرجاع العهدة إلى المخزن'
+        );
+    }
+
+    protected function assertSerialFitsQuantity(?string $referenceNumber, int $quantity): void
+    {
+        if (filled($referenceNumber) && $quantity > 1) {
+            throw new RuntimeException('الرقم التسلسلي يخص قطعة واحدة؛ لا يُسجَّل على عهدة كميتها أكثر من واحد.');
+        }
+    }
+
+    protected function assertQuantityIsEditable(Custody $custody): void
+    {
+        if ($custody->isSinglePiece()) {
+            throw new RuntimeException('هذه العهدة قطعة واحدة برقم تسلسلي؛ أضف القطعة الأخرى كعهدة برقمها.');
+        }
+
+        if ($custody->source_type === CustodySourceType::PurchaseIssue) {
+            throw new RuntimeException('كمية هذه العهدة مأخوذة من إذن صرف مخزني؛ الزيادة تكون بإذن صرف جديد، والنقص بإرجاعها لمخزن البضاعة.');
+        }
+    }
+
+    protected function dateFrom(array $data, string $key = 'action_date'): string
+    {
+        return ! empty($data[$key])
+            ? Carbon::parse($data[$key])->toDateString()
+            : Carbon::today()->toDateString();
+    }
+
+    protected function createIssueCustody(
         PurchaseIssue $issue,
         mixed $item,
-        int $employeeId,
+        int $quantity,
+        ?int $employeeId,
         ?int $categoryId,
         string $itemName,
         ?string $referenceNumber,
@@ -825,18 +1250,12 @@ class CustodyService
         ?string $notes,
         int $userId
     ): Custody {
-        $code = $this->generateCustodyCode($actionDate);
-
         $custody = Custody::create([
-            'code' => $code,
+            'code' => $this->generateCustodyCode($actionDate),
             'category_id' => $categoryId,
-            'employee_id' => $employeeId,
             'item_name' => $itemName,
             'reference_number' => $referenceNumber,
-            'received_date' => $actionDate,
-            'return_date' => null,
-            'condition' => $condition,
-            'status' => CustodyStatus::Assigned->value,
+            'quantity' => $quantity,
             'estimated_value' => $estimatedValue,
             'source_type' => CustodySourceType::PurchaseIssue->value,
             'purchase_issue_id' => $issue->id,
@@ -850,26 +1269,30 @@ class CustodyService
             'updated_by' => $userId,
         ]);
 
-        $this->recordLog(
-            custody: $custody,
-            action: CustodyLogAction::Created,
-            actionDate: $actionDate,
-            performedBy: $userId,
-            warehouseId: $issue->warehouse_id ? (int) $issue->warehouse_id : null,
-            condition: $condition,
-            notes: $notes
+        $inStore = $this->openInStore(
+            $custody,
+            $quantity,
+            $condition,
+            $actionDate,
+            $userId,
+            $notes,
+            $issue->warehouse_id ? (int) $issue->warehouse_id : null
         );
 
-        $this->recordLog(
-            custody: $custody,
-            action: CustodyLogAction::Assigned,
-            actionDate: $actionDate,
-            performedBy: $userId,
-            toEmployeeId: $employeeId,
-            warehouseId: $issue->warehouse_id ? (int) $issue->warehouse_id : null,
-            condition: $condition,
-            notes: $notes
-        );
+        if ($employeeId !== null) {
+            $this->relocate(
+                custody: $custody,
+                from: $inStore,
+                quantity: $quantity,
+                status: CustodyStatus::Assigned,
+                action: CustodyLogAction::Assigned,
+                actionDate: $actionDate,
+                userId: $userId,
+                condition: $condition,
+                toEmployeeId: $employeeId,
+                notes: $notes
+            );
+        }
 
         return $custody;
     }
@@ -877,6 +1300,7 @@ class CustodyService
     protected function recordLog(
         Custody $custody,
         CustodyLogAction $action,
+        int $quantity,
         string $actionDate,
         int $performedBy,
         ?int $fromEmployeeId = null,
@@ -888,6 +1312,7 @@ class CustodyService
         return CustodyLog::create([
             'custody_id' => $custody->id,
             'action' => $action->value,
+            'quantity' => $quantity,
             'from_employee_id' => $fromEmployeeId,
             'to_employee_id' => $toEmployeeId,
             'warehouse_id' => $warehouseId,

@@ -21,12 +21,17 @@ use App\Modules\Inventory\Models\ProductStock;
 use App\Modules\Inventory\Models\ProductUnit;
 use App\Modules\Inventory\Models\Unit;
 use App\Modules\Inventory\Models\Warehouse;
+use App\Modules\Purchasing\Enums\BillStatus;
+use App\Modules\Purchasing\Enums\PurchaseReturnStatus;
 use App\Modules\Purchasing\Models\PurchaseBill;
+use App\Modules\Purchasing\Models\PurchaseReturn;
 use App\Modules\Purchasing\Services\PurchaseBillService;
+use App\Modules\Purchasing\Services\PurchaseReturnService;
+use Spatie\Permission\Models\Permission;
 use Tests\ApiTestCase;
 
 /**
- * تعديل فاتورة شراء مرحّلة ينعكس على المخزون والقيد بالبنود الجديدة لا القديمة
+ * تعديل وإلغاء مستندات الشراء المرحّلة (الفاتورة ومرتجعها) ينعكس على المخزون والقيد بالبنود الجديدة لا القديمة
  */
 class PurchaseBillEditTest extends ApiTestCase
 {
@@ -115,6 +120,57 @@ class PurchaseBillEditTest extends ApiTestCase
         $credit = $this->entry($bill)->details->firstWhere('credit', '>', 0);
         $this->assertSame($other->id, (int) $credit->party_id);
         $this->assertSame(5.0, $this->stock($product));
+    }
+
+    public function test_cancelling_a_posted_bill_removes_its_stock_and_entry(): void
+    {
+        $product = $this->product();
+        $bill = $this->posted([$this->line($product, 5, 100)]);
+
+        $cancelled = $this->service->cancel(PurchaseBill::findOrFail($bill->id), $this->adminUser->id);
+
+        $this->assertSame(BillStatus::CANCELLED, $cancelled->status);
+        $this->assertSame(0.0, $this->stock($product));
+        $this->assertSame(0, JournalEntry::withTrashed()->where('reference_type', PurchaseBill::class)->where('reference_id', $bill->id)->count());
+    }
+
+    public function test_purchase_return_is_posted_edited_and_cancelled(): void
+    {
+        // مستخدم عادي بصلاحياته، لا مدير يتجاوز السياسة
+        foreach (['create', 'post', 'cancel'] as $ability) {
+            $this->adminUser->givePermissionTo(Permission::findOrCreate("purchasing.returns.{$ability}", 'api'));
+        }
+        $product = $this->product();
+        $this->posted([$this->line($product, 10, 100)]);
+        $header = [
+            'supplier_id' => $this->supplier->id, 'warehouse_id' => $this->warehouse->id, 'currency_id' => $this->currency->id, 'return_date' => now()->toDateString(),
+        ];
+
+        $id = $this->postJson('/api/purchasing/returns', $header + ['items' => [$this->line($product, 4, 100)]])->assertCreated()->json('data.id');
+        $this->postJson("/api/purchasing/returns/{$id}/post")->assertOk()->assertJsonPath('data.status.value', PurchaseReturnStatus::POSTED->value);
+        $this->assertSame(6.0, $this->stock($product));
+        $this->assertSame([400.0, 600.0], [$this->returnEntryTotal($id), $this->inventoryBalance()]);
+
+        // النسخة المحمّلة بالبنود القديمة لا تعيد كمياتها بعد التعديل
+        $service = app(PurchaseReturnService::class);
+        $return = $service->find($id);
+        $service->update($return, $header + ['items' => [$this->line($product, 1, 100, $return->items->first()->id)]], $this->adminUser->id);
+        $this->assertSame(9.0, $this->stock($product));
+        $this->assertSame([100.0, 900.0], [$this->returnEntryTotal($id), $this->inventoryBalance()]);
+
+        $this->postJson("/api/purchasing/returns/{$id}/cancel")->assertOk();
+        $this->assertSame(10.0, $this->stock($product));
+        $this->assertSame([0.0, 1000.0], [$this->returnEntryTotal($id), $this->inventoryBalance()]);
+    }
+
+    private function returnEntryTotal(int $returnId): float
+    {
+        return (float) JournalEntry::with('details')->where('reference_type', PurchaseReturn::class)->where('reference_id', $returnId)->get()->sum(fn (JournalEntry $entry): float => (float) $entry->details->sum('debit'));
+    }
+
+    private function inventoryBalance(): float
+    {
+        return (float) Account::where('code', '11301')->sole()->getCurrentBalance();
     }
 
     /** @param array<int, array<string, mixed>> $items */

@@ -15,7 +15,9 @@ use App\Modules\Accounting\Services\JournalEntryService;
 use App\Modules\Accounting\Services\Subledger\PartnerAccountResolver;
 use App\Modules\Core\Models\Partner;
 use App\Modules\Sales\Models\SalesInvoice;
+use App\Modules\Sales\Models\SalesInvoicePayment;
 use App\Modules\Sales\Models\SalesReturn;
+use App\Modules\Sales\Models\SalesReturnPayment;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
 use Throwable;
@@ -119,7 +121,8 @@ class SalesAccountingService
         // 6. قيد تكلفة البضاعة المباعة والمخزون (للأصناف التي يترتب عليها خصم مخزني فقط)
         $totalCost = 0.0;
         foreach ($invoice->items as $item) {
-            if ($item->product && $item->product->skipsStockTracking()) {
+            // أصناف أقسام المطبخ: موادها حُمّلت مصروفاً عند صرفها للقسم، فتكلفتها هنا تكرار
+            if ($item->kitchen_section_id !== null || ($item->product && $item->product->skipsStockTracking())) {
                 continue;
             }
             $totalCost += ((float) $item->cost_price * (float) $item->quantity);
@@ -166,12 +169,36 @@ class SalesAccountingService
         });
     }
 
+    /**
+     * حساب الأستاذ المرتبط بصندوق الدفعة أو بنكها، أو null إذا لم يُحدَّد لها صندوق ولا بنك
+     */
+    public function paymentAccountId(SalesInvoicePayment|SalesReturnPayment $payment): ?int
+    {
+        if ($payment->box_id) {
+            return $payment->box?->account_id
+                ? (int) $payment->box->account_id
+                : throw new RuntimeException('الصندوق النقدي المحدد غير مربوط بحساب محاسبي في دليل الحسابات.');
+        }
+
+        if ($payment->bank_account_id) {
+            return $payment->bankAccount?->account_id
+                ? (int) $payment->bankAccount->account_id
+                : throw new RuntimeException('الحساب البنكي المحدد غير مربوط بحساب محاسبي في دليل الحسابات.');
+        }
+
+        return null;
+    }
+
+    /**
+     * $date يُمرَّر عند إعادة ترحيل فاتورة عُدّلت، ليبقى التحصيل في يومه ولا ينتقل إلى يوم التعديل
+     */
     public function createInvoicePaymentJournalEntry(
         SalesInvoice $invoice,
         float $amount,
         int $paymentAccountId,
         ?string $referenceNumber = null,
-        ?string $notes = null
+        ?string $notes = null,
+        ?string $date = null
     ): ?JournalEntry {
         $amount = round($amount, 4);
         if ($amount <= 0.0) {
@@ -202,9 +229,9 @@ class SalesAccountingService
             ),
         ];
 
-        return DB::transaction(function () use ($invoice, $details, $referenceNumber, $currencyId): JournalEntry {
+        return DB::transaction(function () use ($invoice, $details, $referenceNumber, $currencyId, $date): JournalEntry {
             $entryDto = new JournalEntryDto(
-                date: now()->toDateString(),
+                date: $date ?? now()->toDateString(),
                 details: $details,
                 description: "قيد تحصيل دفعة على فاتورة مبيعات رقم: {$invoice->invoice_number}" . ($referenceNumber ? " (مرجع: {$referenceNumber})" : ''),
                 currency_id: $currencyId,
@@ -221,16 +248,7 @@ class SalesAccountingService
 
     public function deleteInvoiceJournalEntries(SalesInvoice $invoice): void
     {
-        DB::transaction(function () use ($invoice): void {
-            $entries = JournalEntry::where('reference_type', SalesInvoice::class)
-                ->where('reference_id', $invoice->id)
-                ->get();
-
-            foreach ($entries as $entry) {
-                $entry->details()->delete();
-                $entry->forceDelete();
-            }
-        });
+        $this->journalEntryService->deleteDocumentEntries(SalesInvoice::class, (int) $invoice->id);
     }
 
     public function createReturnJournalEntry(SalesReturn $return): ?JournalEntry
@@ -301,7 +319,7 @@ class SalesAccountingService
         // 5. عكس قيد تكلفة البضاعة المباعة وإعادة تقييم المخزون للأصناف ذات الخصم المخزني السليمة فقط (item_condition = good)
         $totalCost = 0.0;
         foreach ($return->items as $item) {
-            if ($item->product && $item->product->skipsStockTracking()) {
+            if ($item->kitchen_section_id !== null || ($item->product && $item->product->skipsStockTracking())) {
                 continue;
             }
             if ($item->item_condition === 'good') {
@@ -405,16 +423,7 @@ class SalesAccountingService
 
     public function deleteReturnJournalEntries(SalesReturn $return): void
     {
-        DB::transaction(function () use ($return): void {
-            $entries = JournalEntry::where('reference_type', SalesReturn::class)
-                ->where('reference_id', $return->id)
-                ->get();
-
-            foreach ($entries as $entry) {
-                $entry->details()->delete();
-                $entry->forceDelete();
-            }
-        });
+        $this->journalEntryService->deleteDocumentEntries(SalesReturn::class, (int) $return->id);
     }
 
     protected function resolveCurrencyId(?int $currencyId = null): int

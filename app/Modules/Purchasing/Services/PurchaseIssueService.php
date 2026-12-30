@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace App\Modules\Purchasing\Services;
 
+use App\Modules\HR\Models\Custody;
 use App\Modules\Inventory\Enums\StockSerialStatus;
 use App\Modules\Inventory\Models\InventoryDocumentSerial;
 use App\Modules\Inventory\Models\StockSerial;
 use App\Modules\Inventory\Services\StockMovementService;
+use App\Modules\Kitchen\Services\IssueReceiptService;
 use App\Modules\Purchasing\Enums\IssueStatus;
 use App\Modules\Purchasing\Enums\RequisitionStatus;
 use App\Modules\Purchasing\Models\PurchaseIssue;
@@ -18,13 +20,15 @@ use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use RuntimeException;
 
 class PurchaseIssueService
 {
     public function __construct(
         protected readonly StockMovementService $stockMovementService,
-        protected readonly IssueCostingService $costing
+        protected readonly IssueCostingService $costing,
+        protected readonly IssueReceiptService $kitchen
     ) {}
 
     public function paginate(array $filters = [], int $perPage = 15): LengthAwarePaginator
@@ -33,6 +37,7 @@ class PurchaseIssueService
             ->with([
                 'warehouse',
                 'department',
+                'kitchenSection',
                 'recipient',
                 'issuer',
                 'creator',
@@ -67,6 +72,10 @@ class PurchaseIssueService
             $query->where('requisition_id', $filters['requisition_id']);
         }
 
+        if (! empty($filters['kitchen_section_id'])) {
+            $query->where('kitchen_section_id', $filters['kitchen_section_id']);
+        }
+
         if (! empty($filters['date_from'])) {
             $query->whereDate('issue_date', '>=', $filters['date_from']);
         }
@@ -85,6 +94,7 @@ class PurchaseIssueService
             'requisition',
             'department',
             'costCenter',
+            'kitchenSection',
             'recipient',
             'issuer',
             'creator',
@@ -107,7 +117,8 @@ class PurchaseIssueService
                 'requisition_id' => $data['requisition_id'] ?? null,
                 'warehouse_id'   => $data['warehouse_id'],
                 'department_id'  => $data['department_id'] ?? null,
-                'cost_center_id' => $data['cost_center_id'] ?? null,
+                'cost_center_id' => $this->kitchen->costCenterId($data['kitchen_section_id'] ?? null) ?? $data['cost_center_id'] ?? null,
+                'kitchen_section_id' => $data['kitchen_section_id'] ?? null,
                 'recipient_id'   => $data['recipient_id'] ?? null,
                 'issue_date'     => $data['issue_date'] ?? Carbon::now()->toDateString(),
                 'status'         => IssueStatus::DRAFT,
@@ -161,6 +172,10 @@ class PurchaseIssueService
             $isIssued = ($issue->status === IssueStatus::ISSUED);
             $oldRequisitionId = $issue->requisition_id;
 
+            if ($isIssued && isset($data['items']) && is_array($data['items'])) {
+                $this->assertRegisteredCustodiesKept($issue, $data['items']);
+            }
+
             // 1. في حال كان الإذن منصرفاً مسبقاً، نقوم بعكس حركات خروج المخزون وإعادة الأسطوانات لحالتها السابقة
             if ($isIssued) {
                 $issue->loadMissing('items.serials.serial');
@@ -200,11 +215,15 @@ class PurchaseIssueService
             }
 
             // 2. تحديث رأس إذن الصرف
+            $kitchenSectionId = array_key_exists('kitchen_section_id', $data) ? $data['kitchen_section_id'] : $issue->kitchen_section_id;
+
             $issue->update([
                 'requisition_id' => array_key_exists('requisition_id', $data) ? $data['requisition_id'] : $issue->requisition_id,
                 'warehouse_id'   => $data['warehouse_id'] ?? $issue->warehouse_id,
                 'department_id'  => array_key_exists('department_id', $data) ? $data['department_id'] : $issue->department_id,
-                'cost_center_id' => array_key_exists('cost_center_id', $data) ? $data['cost_center_id'] : $issue->cost_center_id,
+                'cost_center_id' => $this->kitchen->costCenterId($kitchenSectionId)
+                    ?? (array_key_exists('cost_center_id', $data) ? $data['cost_center_id'] : $issue->cost_center_id),
+                'kitchen_section_id' => $kitchenSectionId,
                 'recipient_id'   => array_key_exists('recipient_id', $data) ? $data['recipient_id'] : $issue->recipient_id,
                 'issue_date'     => $data['issue_date'] ?? $issue->issue_date,
                 'notes'          => array_key_exists('notes', $data) ? $data['notes'] : $issue->notes,
@@ -279,6 +298,7 @@ class PurchaseIssueService
             if ($isIssued) {
                 // إعادة قراءة البنود: النسخة المحمّلة في الخطوة 1 تحمل الكميات قبل التعديل
                 $issue->load(['items.productUnit', 'items.serials.serial']);
+                $this->kitchen->prepare($issue);
                 $this->costing->fillMissingCosts($issue);
 
                 foreach ($issue->items as $item) {
@@ -294,6 +314,7 @@ class PurchaseIssueService
                 }
 
                 $this->costing->syncEntry($issue);
+                $this->kitchen->sync($issue, $userId);
 
                 if ($oldRequisitionId && $oldRequisitionId !== $issue->requisition_id) {
                     $this->syncRequisitionStatus((int) $oldRequisitionId, $userId);
@@ -336,6 +357,7 @@ class PurchaseIssueService
         }
 
         return DB::transaction(function () use ($issue, $userId): PurchaseIssue {
+            $this->kitchen->prepare($issue);
             $this->costing->fillMissingCosts($issue);
 
             foreach ($issue->items as $item) {
@@ -358,6 +380,7 @@ class PurchaseIssueService
             ]);
 
             $this->costing->syncEntry($issue);
+            $this->kitchen->sync($issue, $userId);
 
             if ($issue->requisition_id) {
                 $this->syncRequisitionStatus((int) $issue->requisition_id, $userId);
@@ -374,11 +397,21 @@ class PurchaseIssueService
         }
 
         return DB::transaction(function () use ($issue, $userId): PurchaseIssue {
+            // نفس قفل تسجيل العهد من الإذن، فلا تُسجَّل عهدة أثناء الإلغاء
+            PurchaseIssue::whereKey($issue->id)->lockForUpdate()->first();
+
+            if (Custody::where('purchase_issue_id', $issue->id)->exists()) {
+                throw ValidationException::withMessages([
+                    'custodies' => ['لا يمكن إلغاء إذن الصرف لأن بنوده مسجلة كعهد. احذف عهده أولاً، أو أرجع القطع لمخزن البضاعة من شاشة العهد بدل الإلغاء.'],
+                ]);
+            }
+
             $issue->loadMissing('items.serials.serial');
 
             if ($issue->status === IssueStatus::ISSUED) {
                 $this->stockMovementService->clearDocumentMovements($issue);
                 $this->costing->reverseEntry($issue);
+                $this->kitchen->sync($issue, $userId);
 
                 foreach ($issue->items as $item) {
                     foreach ($item->serials as $docSerial) {
@@ -440,6 +473,40 @@ class PurchaseIssueService
             'notes'          => "إذن صرف ناتج آلياً عن فرز طلب الاحتياج رقم: {$requisition->requisition_number}",
             'items'          => $items,
         ], $userId);
+    }
+
+    /**
+     * البند المسجل كعهدة: تتغير تكلفته وملاحظاته بحرية، ولا يُحذف أو يتغير صنفه أو تنقص كميته عما سُجّل منه
+     */
+    protected function assertRegisteredCustodiesKept(PurchaseIssue $issue, array $itemsData): void
+    {
+        PurchaseIssue::whereKey($issue->id)->lockForUpdate()->first();
+
+        $submitted = collect($itemsData)->filter(fn (array $item): bool => ! empty($item['id']))->keyBy('id');
+        $registered = Custody::where('purchase_issue_id', $issue->id)
+            ->whereNotNull('purchase_issue_item_id')
+            ->get()
+            ->groupBy('purchase_issue_item_id');
+
+        foreach ($registered as $itemId => $custodies) {
+            $line = $submitted->get($itemId);
+            $first = $custodies->first();
+            $quantity = (int) $custodies->sum('quantity');
+            $keptSerials = array_map('intval', array_column($line['serials'] ?? [], 'serial_id'));
+            $lostSerials = $custodies->pluck('stock_serial_id')->filter()->diff($keptSerials);
+
+            if (
+                $line === null
+                || (int) $line['product_id'] !== $first->product_id
+                || (int) $line['product_unit_id'] !== $first->product_unit_id
+                || (float) $line['quantity'] < $quantity
+                || $lostSerials->isNotEmpty()
+            ) {
+                throw ValidationException::withMessages([
+                    'items' => ["الصنف ({$first->item_name}) مسجل منه ({$quantity}) كعهدة؛ لا يمكن حذفه أو تغيير صنفه ووحدته وأرقامه أو إنقاص كميته عن ذلك."],
+                ]);
+            }
+        }
     }
 
     /**

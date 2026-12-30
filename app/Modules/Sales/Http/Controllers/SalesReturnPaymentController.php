@@ -133,11 +133,9 @@ class SalesReturnPaymentController extends Controller
             ]);
 
             if ($salesReturn->posting_status === 'posted') {
-                $paymentAccountId = $payment->box_id
-                    ? (int) $payment->box_id
-                    : (int) ($payment->bank_account_id ?? 0);
+                $paymentAccountId = $this->salesAccountingService->paymentAccountId($payment);
 
-                if ($paymentAccountId > 0) {
+                if ($paymentAccountId !== null) {
                     $this->salesAccountingService->createReturnPaymentJournalEntry(
                         return: $salesReturn,
                         amount: $amount,

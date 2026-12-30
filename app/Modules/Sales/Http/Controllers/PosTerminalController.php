@@ -9,6 +9,7 @@ use App\Modules\Inventory\Models\Category;
 use App\Modules\Inventory\Models\Product;
 use App\Modules\Inventory\Models\ProductUnit;
 use App\Modules\Inventory\Services\ProductService;
+use App\Modules\Kitchen\Services\SalesConsumptionService;
 use App\Modules\Sales\Http\Requests\Terminal\StorePosTerminalRequest;
 use App\Modules\Sales\Http\Requests\Terminal\UpdatePosTerminalRequest;
 use App\Modules\Sales\Http\Resources\PosTerminalResource;
@@ -22,7 +23,8 @@ use Symfony\Component\HttpFoundation\Response;
 class PosTerminalController extends Controller
 {
     public function __construct(
-        protected ProductService $productService
+        protected ProductService $productService,
+        protected SalesConsumptionService $kitchen
     ) {}
 
     public function index(Request $request): AnonymousResourceCollection
@@ -213,8 +215,10 @@ class PosTerminalController extends Controller
             ])
             ->values();
 
+        $prepared = $this->kitchen->preparedProducts($catalog['products'], $posTerminal->cost_center_id ? (int) $posTerminal->cost_center_id : null);
+
         $products = $catalog['products']
-            ->map(fn (Product $product): array => $this->formatCatalogProduct($product))
+            ->map(fn (Product $product): array => $this->formatCatalogProduct($product, isset($prepared[$product->id])))
             ->values();
 
         return response()->json([
@@ -253,9 +257,11 @@ class PosTerminalController extends Controller
             bomWarehouseId: $posTerminal->getEffectiveBomWarehouseId()
         );
 
+        $prepared = $this->kitchen->preparedProducts($products, $posTerminal->cost_center_id ? (int) $posTerminal->cost_center_id : null);
+
         return response()->json([
             'data' => $products
-                ->map(fn (Product $product): array => $this->formatCatalogProduct($product))
+                ->map(fn (Product $product): array => $this->formatCatalogProduct($product, isset($prepared[$product->id])))
                 ->values(),
         ], Response::HTTP_OK);
     }
@@ -263,10 +269,14 @@ class PosTerminalController extends Controller
     /**
      * تنسيق بيانات الصنف ووحداته وأسعارها المحسوبة للعرض السريع داخل الكتالوج والبحث الفوري
      *
+     * $isKitchenPrepared: يحضّره قسم مطبخ، فلا يقيّد بيعه رصيد المخزن
+     *
      * @return array<string, mixed>
      */
-    protected function formatCatalogProduct(Product $product): array
+    protected function formatCatalogProduct(Product $product, bool $isKitchenPrepared = false): array
     {
+        $skipsStock = $isKitchenPrepared || $product->skipsStockTracking();
+
         /** @var ProductUnit|null $matchedUnit */
         $matchedUnit = $product->matched_unit;
 
@@ -293,13 +303,13 @@ class PosTerminalController extends Controller
             'aliases' => $product->aliases,
             'type' => $product->type,
             'inventory_policy' => $product->inventory_policy,
-            'effective_inventory_policy' => $product->effectiveInventoryPolicy(),
+            'effective_inventory_policy' => $isKitchenPrepared ? Product::POLICY_NO_STOCK_DEDUCTION : $product->effectiveInventoryPolicy(),
             'tracking_type' => $product->tracking_type,
             'resolved_price' => (float) ($product->resolved_price ?? 0.0),
-            'available_quantity' => $product->skipsStockTracking()
+            'available_quantity' => $skipsStock
                 ? null
                 : (float) ($product->available_quantity ?? 0.0),
-            'producible_quantity' => ($product->producible_quantity ?? null) !== null
+            'producible_quantity' => ! $isKitchenPrepared && ($product->producible_quantity ?? null) !== null
                 ? (float) $product->producible_quantity
                 : null,
             'cylinders_count' => $product->cylinders_count,

@@ -175,16 +175,7 @@ class PurchasingAccountingService
 
     public function deleteBillJournalEntries(PurchaseBill $bill): void
     {
-        DB::transaction(function () use ($bill): void {
-            $entries = JournalEntry::where('reference_type', PurchaseBill::class)
-                ->where('reference_id', $bill->id)
-                ->get();
-
-            foreach ($entries as $entry) {
-                $entry->details()->delete();
-                $entry->forceDelete();
-            }
-        });
+        $this->journalEntryService->deleteDocumentEntries(PurchaseBill::class, (int) $bill->id);
     }
 
     public function createReturnJournalEntry(PurchaseReturn $return): ?JournalEntry
@@ -253,16 +244,7 @@ class PurchasingAccountingService
 
     public function deleteReturnJournalEntries(PurchaseReturn $return): void
     {
-        DB::transaction(function () use ($return): void {
-            $entries = JournalEntry::where('reference_type', PurchaseReturn::class)
-                ->where('reference_id', $return->id)
-                ->get();
-
-            foreach ($entries as $entry) {
-                $entry->details()->delete();
-                $entry->forceDelete();
-            }
-        });
+        $this->journalEntryService->deleteDocumentEntries(PurchaseReturn::class, (int) $return->id);
     }
 
     protected function buildBillJournalEntryDetails(PurchaseBill $bill): array

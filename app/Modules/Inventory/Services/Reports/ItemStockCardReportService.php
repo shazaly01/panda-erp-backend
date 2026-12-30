@@ -8,21 +8,45 @@ use App\Modules\Inventory\Models\Product;
 use App\Modules\Inventory\Models\StockMovement;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
 
+/**
+ * كل كميات الكرت بالوحدة الأساسية للصنف، والكمية كما أُدخلت في المستند تأتي معها في movement_quantity.
+ */
 class ItemStockCardReportService
 {
-    protected const IN_MOVEMENT_TYPES = [
-        'in',
-        'transfer_in',
-        'adjustment_in',
-        'production_in',
+    /**
+     * @var array<string, string>
+     */
+    protected const REFERENCE_LABELS = [
+        'SalesInvoice'    => 'فاتورة مبيعات',
+        'SalesReturn'     => 'مرتجع مبيعات',
+        'PurchaseBill'    => 'فاتورة مشتريات',
+        'PurchaseReceipt' => 'إذن استلام',
+        'PurchaseReturn'  => 'مرتجع مشتريات',
+        'PurchaseIssue'   => 'إذن صرف',
+        'Adjustment'      => 'تسوية',
+        'Transfer'        => 'تحويل',
+        'ProductionOrder' => 'أمر إنتاج',
+        'StockSerial'     => 'رقم تسلسلي',
+        'Custody'         => 'عهدة',
+        'KitchenMovement' => 'حركة مطبخ',
     ];
 
-    protected const OUT_MOVEMENT_TYPES = [
-        'out',
-        'transfer_out',
-        'adjustment_out',
-        'production_out',
+    /**
+     * @var list<string>
+     */
+    protected const DOCUMENT_NUMBER_COLUMNS = [
+        'transfer_number',
+        'adjustment_number',
+        'order_number',
+        'invoice_number',
+        'bill_number',
+        'receipt_number',
+        'return_number',
+        'issue_number',
+        'serial_number',
+        'code',
     ];
 
     /**
@@ -35,33 +59,33 @@ class ItemStockCardReportService
         $startDate = !empty($filters['start_date']) ? Carbon::parse($filters['start_date'])->startOfDay() : null;
         $endDate = !empty($filters['end_date']) ? Carbon::parse($filters['end_date'])->endOfDay() : null;
 
-        $product = Product::with(['category'])->findOrFail($productId);
+        $product = Product::with(['category', 'units.unit'])->findOrFail($productId);
 
-        // 1. حساب الرصيد الافتتاحي قبل تاريخ البدء المحدد
+        // 1. حساب الرصيد الافتتاحي قبل تاريخ البدء المحدد، ولكل رصيد (مخزن/موقع/تشغيلة) على حدة
         $openingBalance = 0.0000;
         $openingCost = 0.0000;
+        $positionBalances = [];
 
         if ($startDate !== null) {
-            $priorMovements = StockMovement::query()
+            $priorTotals = StockMovement::query()
                 ->where('product_id', $productId)
                 ->where('created_at', '<', $startDate)
                 ->when($warehouseId !== null, fn (Builder $q) => $q->where('warehouse_id', $warehouseId))
-                ->orderBy('created_at', 'asc')
-                ->orderBy('id', 'asc')
+                ->selectRaw('warehouse_id, location_id, batch_id, movement_type, SUM(base_quantity) as total_quantity, SUM(total_cost) as total_cost')
+                ->groupBy(['warehouse_id', 'location_id', 'batch_id', 'movement_type'])
                 ->get();
 
-            foreach ($priorMovements as $mv) {
-                $qty = (float) $mv->quantity;
-                $cost = (float) $mv->total_cost;
+            foreach ($priorTotals as $prior) {
+                $sign = $this->direction($prior->movement_type);
+                $position = $this->positionKey($prior);
 
-                if (in_array($mv->movement_type, self::IN_MOVEMENT_TYPES, true)) {
-                    $openingBalance += $qty;
-                    $openingCost += $cost;
-                } elseif (in_array($mv->movement_type, self::OUT_MOVEMENT_TYPES, true)) {
-                    $openingBalance -= $qty;
-                    $openingCost -= $cost;
-                }
+                $openingBalance += $sign * (float) $prior->total_quantity;
+                $openingCost += $sign * (float) $prior->total_cost;
+                $positionBalances[$position] = ($positionBalances[$position] ?? 0.0) + $sign * (float) $prior->total_quantity;
             }
+
+            $openingBalance = round($openingBalance, 4);
+            $openingCost = round($openingCost, 4);
         }
 
         // 2. جلب حركات الصنف خلال الفترة
@@ -92,33 +116,33 @@ class ItemStockCardReportService
         $detailedMovements = [];
 
         foreach ($movements as $movement) {
-            $qty = (float) $movement->quantity;
-            $unitCost = (float) $movement->unit_cost;
+            $qty = (float) $movement->base_quantity;
             $totalCost = (float) $movement->total_cost;
-            $inQty = 0.0000;
-            $outQty = 0.0000;
+            $sign = $this->direction($movement->movement_type);
 
-            if (in_array($movement->movement_type, self::IN_MOVEMENT_TYPES, true)) {
-                $inQty = $qty;
-                $runningBalance += $qty;
+            if ($sign > 0) {
                 $totalInQty += $qty;
                 $totalInCost += $totalCost;
-            } elseif (in_array($movement->movement_type, self::OUT_MOVEMENT_TYPES, true)) {
-                $outQty = $qty;
-                $runningBalance -= $qty;
+            } elseif ($sign < 0) {
                 $totalOutQty += $qty;
                 $totalOutCost += $totalCost;
             }
 
+            $runningBalance = round($runningBalance + $sign * $qty, 4);
+
+            // الرصيد المسجل مع الحركة يخص مخزنها وموقعها وتشغيلتها، فيُقارن برصيدها لا بإجمالي الصنف
+            $position = $this->positionKey($movement);
+            $positionBalances[$position] = round(($positionBalances[$position] ?? 0.0) + $sign * $qty, 4);
+            $recordedBalance = (float) $movement->balance_after_movement;
+
             $referenceDetails = null;
             if ($movement->reference) {
+                $referenceType = class_basename($movement->reference_type);
                 $referenceDetails = [
-                    'type' => class_basename($movement->reference_type),
+                    'type' => $referenceType,
+                    'type_label' => self::REFERENCE_LABELS[$referenceType] ?? $referenceType,
                     'id' => $movement->reference_id,
-                    'document_number' => $movement->reference->transfer_number
-                        ?? $movement->reference->adjustment_number
-                        ?? $movement->reference->order_number
-                        ?? (string) $movement->reference_id,
+                    'document_number' => $this->documentNumber($movement->reference),
                 ];
             }
 
@@ -126,6 +150,8 @@ class ItemStockCardReportService
                 'id' => $movement->id,
                 'created_at' => $movement->created_at->format('Y-m-d H:i:s'),
                 'movement_type' => $movement->movement_type,
+                'movement_type_label' => StockMovement::TYPE_LABELS[$movement->movement_type] ?? $movement->movement_type,
+                'direction' => $sign > 0 ? 'in' : 'out',
                 'warehouse' => [
                     'id' => $movement->warehouse?->id,
                     'name' => $movement->warehouse?->name,
@@ -137,20 +163,24 @@ class ItemStockCardReportService
                     'code' => $movement->location->code,
                 ] : null,
                 'unit' => $movement->productUnit?->unit?->name,
+                'movement_quantity' => (float) $movement->quantity,
+                'movement_unit_cost' => (float) $movement->unit_cost,
                 'batch_number' => $movement->batch?->batch_number,
                 'serial_number' => $movement->serial?->serial_number,
-                'in_quantity' => $inQty,
-                'out_quantity' => $outQty,
-                'unit_cost' => $unitCost,
+                'in_quantity' => $sign > 0 ? $qty : 0.0000,
+                'out_quantity' => $sign < 0 ? $qty : 0.0000,
+                'unit_cost' => $qty > 0 ? round($totalCost / $qty, 4) : (float) $movement->unit_cost,
                 'total_cost' => $totalCost,
                 'running_balance' => $runningBalance,
-                'recorded_balance_after' => (float) $movement->balance_after_movement,
-                'is_balance_aligned' => abs($runningBalance - (float) $movement->balance_after_movement) < 0.0001,
+                'recorded_balance_after' => $recordedBalance,
+                'is_balance_aligned' => round($positionBalances[$position] - $recordedBalance, 4) === 0.0,
                 'notes' => $movement->notes,
-                'created_by' => $movement->creator?->name,
+                'created_by' => $movement->creator?->full_name,
                 'reference' => $referenceDetails,
             ];
         }
+
+        $baseUnit = $product->units->firstWhere('is_base_unit', true) ?? $product->units->first();
 
         return [
             'product' => [
@@ -160,6 +190,7 @@ class ItemStockCardReportService
                 'category' => $product->category?->name,
                 'valuation_method' => $product->valuation_method,
                 'current_cost_price' => (float) $product->cost_price,
+                'base_unit' => $baseUnit?->unit?->name,
             ],
             'filters' => [
                 'warehouse_id' => $warehouseId,
@@ -169,14 +200,42 @@ class ItemStockCardReportService
             'summary' => [
                 'opening_balance' => $openingBalance,
                 'opening_cost' => $openingCost,
-                'total_in_quantity' => $totalInQty,
-                'total_out_quantity' => $totalOutQty,
-                'total_in_cost' => $totalInCost,
-                'total_out_cost' => $totalOutCost,
+                'total_in_quantity' => round($totalInQty, 4),
+                'total_out_quantity' => round($totalOutQty, 4),
+                'total_in_cost' => round($totalInCost, 4),
+                'total_out_cost' => round($totalOutCost, 4),
                 'closing_balance' => $runningBalance,
-                'closing_cost' => $openingCost + $totalInCost - $totalOutCost,
+                'closing_cost' => round($openingCost + $totalInCost - $totalOutCost, 4),
             ],
             'movements' => $detailedMovements,
         ];
+    }
+
+    /**
+     * أثر الحركة على الرصيد: 1 إضافة، و-1 خصم
+     */
+    protected function direction(string $movementType): int
+    {
+        return match (true) {
+            in_array($movementType, StockMovement::INFLOW_TYPES, true) => 1,
+            in_array($movementType, StockMovement::OUTFLOW_TYPES, true) => -1,
+            default => 0,
+        };
+    }
+
+    protected function positionKey(StockMovement $movement): string
+    {
+        return sprintf('%d-%s-%s', $movement->warehouse_id, $movement->location_id ?? 'null', $movement->batch_id ?? 'null');
+    }
+
+    protected function documentNumber(Model $reference): string
+    {
+        foreach (self::DOCUMENT_NUMBER_COLUMNS as $column) {
+            if (filled($reference->getAttribute($column))) {
+                return (string) $reference->getAttribute($column);
+            }
+        }
+
+        return (string) $reference->getKey();
     }
 }

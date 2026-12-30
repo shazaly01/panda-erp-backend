@@ -30,30 +30,14 @@ class InventoryDashboardController extends Controller
      *
      * @var array<int, string>
      */
-    private const INFLOW_TYPES = [
-        'in',
-        'transfer_in',
-        'adjustment_in',
-        'production_in',
-        'purchase',
-        'opening_balance',
-    ];
+    private const INFLOW_TYPES = StockMovement::INFLOW_TYPES;
 
     /**
      * أنواع الحركات المصنفة كمنصرف (خصم)
      *
      * @var array<int, string>
      */
-    private const OUTFLOW_TYPES = [
-        'out',
-        'transfer_out',
-        'adjustment_out',
-        'production_out',
-        'sales',
-        'purchase_return',
-        'damage',
-        'loss',
-    ];
+    private const OUTFLOW_TYPES = StockMovement::OUTFLOW_TYPES;
 
     /**
      * عرض البيانات التحليلية والإحصائية الشاملة للوحة تحكم موديول المخازن والمستودعات
@@ -619,22 +603,7 @@ class InventoryDashboardController extends Controller
      */
     private function buildMovementsByTypeChart(Carbon $startDate, Carbon $endDate, array $filters): array
     {
-        $typeLabels = [
-            'purchase'        => 'استلام مشتريات',
-            'sales'           => 'منصرف مبيعات',
-            'out'             => 'صرف تشغيل / أقسام',
-            'in'              => 'إضافة مخزنية',
-            'transfer_in'     => 'تحويل وارد',
-            'transfer_out'    => 'تحويل صادر',
-            'adjustment_in'   => 'تسوية جردية (فائض)',
-            'adjustment_out'  => 'تسوية جردية (عجز)',
-            'opening_balance' => 'رصيد افتتاحي',
-            'production_in'   => 'إنتاج تام وارد',
-            'production_out'  => 'خامات منصرفة للإنتاج',
-            'purchase_return' => 'مردود مشتريات',
-            'damage'          => 'إتلاف بضاعة',
-            'loss'            => 'فاقد وتسريب',
-        ];
+        $typeLabels = StockMovement::TYPE_LABELS;
 
         $query = StockMovement::query()
             ->whereBetween('created_at', [$startDate, $endDate]);

@@ -6,25 +6,13 @@ namespace App\Modules\Inventory\Services\Reports;
 
 use App\Modules\Inventory\Models\Product;
 use App\Modules\Inventory\Models\ProductStock;
+use App\Modules\Inventory\Models\StockMovement;
+use App\Modules\Inventory\Models\Warehouse;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 
 class InventoryIntegrityAuditService
 {
-    protected const IN_MOVEMENT_TYPES = [
-        'in',
-        'transfer_in',
-        'adjustment_in',
-        'production_in',
-    ];
-
-    protected const OUT_MOVEMENT_TYPES = [
-        'out',
-        'transfer_out',
-        'adjustment_out',
-        'production_out',
-    ];
-
     /**
      * تقرير فحص المطابقة والتدقيق الرقابي وسلامة البيانات المخزنية
      */
@@ -32,10 +20,10 @@ class InventoryIntegrityAuditService
     {
         $warehouseId = isset($filters['warehouse_id']) ? (int) $filters['warehouse_id'] : null;
 
-        $inTypes = implode("','", self::IN_MOVEMENT_TYPES);
-        $outTypes = implode("','", self::OUT_MOVEMENT_TYPES);
+        $inTypes = implode("','", StockMovement::INFLOW_TYPES);
+        $outTypes = implode("','", StockMovement::OUTFLOW_TYPES);
 
-        // 1. تجميع الحركات التاريخية الفعلية
+        // 1. تجميع الحركات التاريخية الفعلية بالوحدة الأساسية، كما يُحفظ الرصيد
         $movementAggregates = DB::table('inventory_stock_movements')
             ->whereNull('deleted_at')
             ->when($warehouseId !== null, fn ($q) => $q->where('warehouse_id', $warehouseId))
@@ -44,9 +32,9 @@ class InventoryIntegrityAuditService
                 'warehouse_id',
                 'location_id',
                 'batch_id',
-                DB::raw("SUM(CASE WHEN movement_type IN ('{$inTypes}') THEN quantity ELSE 0 END) as total_in"),
-                DB::raw("SUM(CASE WHEN movement_type IN ('{$outTypes}') THEN quantity ELSE 0 END) as total_out"),
-                DB::raw("SUM(CASE WHEN movement_type IN ('{$inTypes}') THEN quantity WHEN movement_type IN ('{$outTypes}') THEN -quantity ELSE 0 END) as calculated_balance"),
+                DB::raw("SUM(CASE WHEN movement_type IN ('{$inTypes}') THEN base_quantity ELSE 0 END) as total_in"),
+                DB::raw("SUM(CASE WHEN movement_type IN ('{$outTypes}') THEN base_quantity ELSE 0 END) as total_out"),
+                DB::raw("SUM(CASE WHEN movement_type IN ('{$inTypes}') THEN base_quantity WHEN movement_type IN ('{$outTypes}') THEN -base_quantity ELSE 0 END) as calculated_balance"),
             ])
             ->groupBy(['product_id', 'warehouse_id', 'location_id', 'batch_id'])
             ->get();
@@ -98,17 +86,20 @@ class InventoryIntegrityAuditService
             $currentStock = $stockMap[$key] ?? null;
             $currentQty = $currentStock ? (float) $currentStock->quantity : 0.0000;
             $calculatedQty = (float) $mvAgg->calculated_balance;
-            $diff = $currentQty - $calculatedQty;
+            $diff = round($currentQty - $calculatedQty, 4);
 
-            if (abs($diff) >= 0.0001) {
+            if ($diff !== 0.0) {
                 $product = Product::find($mvAgg->product_id);
                 $auditDiscrepancies[] = [
                     'product_id' => $mvAgg->product_id,
                     'product_name' => $product?->name,
                     'sku' => $product?->sku,
                     'warehouse_id' => $mvAgg->warehouse_id,
+                    'warehouse_name' => Warehouse::find($mvAgg->warehouse_id)?->name,
                     'location_id' => $mvAgg->location_id,
+                    'location_name' => $currentStock?->location?->name,
                     'batch_id' => $mvAgg->batch_id,
+                    'batch_number' => $currentStock?->batch?->batch_number,
                     'stock_table_quantity' => $currentQty,
                     'movements_calculated_quantity' => $calculatedQty,
                     'difference' => $diff,
@@ -130,8 +121,11 @@ class InventoryIntegrityAuditService
                     'product_name' => $remainingStock->product?->name,
                     'sku' => $remainingStock->product?->sku,
                     'warehouse_id' => $remainingStock->warehouse_id,
+                    'warehouse_name' => $remainingStock->warehouse?->name,
                     'location_id' => $remainingStock->location_id,
+                    'location_name' => $remainingStock->location?->name,
                     'batch_id' => $remainingStock->batch_id,
+                    'batch_number' => $remainingStock->batch?->batch_number,
                     'stock_table_quantity' => $currentQty,
                     'movements_calculated_quantity' => 0.0000,
                     'difference' => $currentQty,

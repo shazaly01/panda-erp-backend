@@ -7,6 +7,7 @@ namespace App\Providers;
 use App\Models\User;
 use App\Modules\Clinic\Console\Commands\SendPatientNotificationsCommand;
 use App\Modules\HR\Console\Commands\RecordAutoAttendanceCommand;
+use App\Modules\Kitchen\Console\Commands\InstallKitchenCommand;
 use App\Modules\Projects\Console\Commands\InstallProjectsCommand;
 use App\Modules\Shareholding\Console\Commands\InstallShareholdingCommand;
 use Illuminate\Support\Facades\File;
@@ -51,6 +52,9 @@ class ModuleServiceProvider extends ServiceProvider
         // 7.2 المشاريع ونصيب المشرفين (Projects)
         $this->registerProjects();
 
+        // 7.3 الإنتاج: أقسام المطبخ والطباخون (Kitchen)
+        $this->registerKitchen();
+
         // 8. تسجيل أوامر الكونسول (Console Commands)
         if ($this->app->runningInConsole()) {
             $this->commands([
@@ -58,6 +62,7 @@ class ModuleServiceProvider extends ServiceProvider
                 SendPatientNotificationsCommand::class,
                 InstallShareholdingCommand::class,
                 InstallProjectsCommand::class,
+                InstallKitchenCommand::class,
             ]);
         }
 
@@ -229,6 +234,17 @@ class ModuleServiceProvider extends ServiceProvider
             [\App\Modules\Projects\Services\ProjectSurplusReadiness::class],
             \App\Modules\Accounting\Contracts\SurplusReadinessCheck::TAG
         );
+    }
+
+    /**
+     * تسجيل سياسات موديول الإنتاج (أقسام المطبخ والطباخون)
+     */
+    protected function registerKitchen(): void
+    {
+        Gate::policy(\App\Modules\Kitchen\Models\KitchenSection::class, \App\Modules\Kitchen\Policies\KitchenSectionPolicy::class);
+        Gate::policy(\App\Modules\Kitchen\Models\Cook::class, \App\Modules\Kitchen\Policies\CookPolicy::class);
+        Gate::policy(\App\Modules\Kitchen\Models\KitchenShift::class, \App\Modules\Kitchen\Policies\KitchenShiftPolicy::class);
+        Gate::policy(\App\Modules\Kitchen\Models\KitchenMovement::class, \App\Modules\Kitchen\Policies\KitchenMovementPolicy::class);
     }
 
     /**

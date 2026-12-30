@@ -148,8 +148,13 @@ Route::middleware('auth:sanctum')
     Route::get('custodies/summary', [CustodyController::class, 'summary']);
     Route::post('custodies/from-purchase-issue', [CustodyController::class, 'createFromPurchaseIssue']);
     Route::get('employees/{employeeId}/custody-clearance', [CustodyController::class, 'employeeClearance']);
+    Route::post('employees/{employee}/custodies/assign', [CustodyController::class, 'assignToEmployee']);
+    Route::post('employees/{employee}/custodies/receive', [CustodyController::class, 'receiveFromEmployee']);
+    Route::post('custodies/{custody}/quantity', [CustodyController::class, 'adjustQuantity']);
     Route::post('custodies/{custody}/assign', [CustodyController::class, 'assign']);
-    Route::post('custodies/{custody}/return', [CustodyController::class, 'returnFromEmployee']);
+    Route::post('custodies/{custody}/assign-many', [CustodyController::class, 'assignToMany']);
+    Route::post('custodies/{custody}/receive', [CustodyController::class, 'receive']);
+    Route::post('custodies/{custody}/return',[CustodyController::class, 'returnFromEmployee']);
     Route::post('custodies/{custody}/transfer', [CustodyController::class, 'transfer']);
     Route::post('custodies/{custody}/maintenance-in', [CustodyController::class, 'sendToMaintenance']);
     Route::post('custodies/{custody}/maintenance-out', [CustodyController::class, 'returnFromMaintenance']);

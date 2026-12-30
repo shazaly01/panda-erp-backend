@@ -226,7 +226,8 @@ class PurchaseReturnService
 
             // 2. إذا كان المردود مرحلاً، نقوم بإعادة تسجيل حركة المخزون وتحديث القيد المحاسبي المالي
             if ($isPosted) {
-                $return->loadMissing('items');
+                // إعادة قراءة البنود والمورد والفاتورة: النسخة المحمّلة قبل التعديل تحمل القيم القديمة
+                $return->load(['items.billItem', 'supplier', 'bill']);
 
                 foreach ($return->items as $item) {
                     $returnQuantity = (float) $item->quantity;

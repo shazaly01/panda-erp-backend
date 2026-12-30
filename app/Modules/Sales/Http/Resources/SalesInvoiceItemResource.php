@@ -69,7 +69,9 @@ class SalesInvoiceItemResource extends JsonResource
             'product_code' => $this->product?->sku ?? $this->product?->code,
             'product_type' => $this->product?->type,
             'inventory_policy' => $this->product?->inventory_policy,
-            'effective_inventory_policy' => $this->product?->effectiveInventoryPolicy(),
+            'effective_inventory_policy' => $this->kitchen_section_id !== null
+                ? \App\Modules\Inventory\Models\Product::POLICY_NO_STOCK_DEDUCTION
+                : $this->product?->effectiveInventoryPolicy(),
             'unit_id' => $this->unit_id,
             'unit_name' => $this->unit?->name,
             'quantity' => (float) $this->quantity,

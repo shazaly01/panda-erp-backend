@@ -22,6 +22,8 @@ class AssignCustodyRequest extends FormRequest
     {
         return [
             'employee_id' => ['required', 'integer', 'exists:employees,id'],
+            'holding_id' => ['nullable', 'integer'],
+            'quantity' => ['nullable', 'integer', 'min:1'],
             'action_date' => ['nullable', 'date'],
             'condition' => ['nullable', 'string', Rule::in(CustodyCondition::values())],
             'notes' => ['nullable', 'string', 'max:2000'],

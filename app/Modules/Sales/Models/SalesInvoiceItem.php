@@ -34,9 +34,11 @@ class SalesInvoiceItem extends Model
         'total_amount',
         'options',
         'notes',
+        'kitchen_section_id',
     ];
 
     protected $casts = [
+        'kitchen_section_id' => 'integer',
         'quantity' => 'decimal:4',
         'unit_price' => 'decimal:2',
         'cost_price' => 'decimal:2',

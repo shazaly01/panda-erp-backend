@@ -13,6 +13,56 @@ class StockMovement extends Model
 {
     use HasFactory, SoftDeletes;
 
+    /**
+     * الحركات التي تزيد المخزون. المصدر الوحيد لكل الخدمات والتقارير.
+     *
+     * @var list<string>
+     */
+    public const INFLOW_TYPES = [
+        'in',
+        'transfer_in',
+        'adjustment_in',
+        'production_in',
+        'purchase',
+        'opening_balance',
+    ];
+
+    /**
+     * الحركات التي تخصم من المخزون
+     *
+     * @var list<string>
+     */
+    public const OUTFLOW_TYPES = [
+        'out',
+        'transfer_out',
+        'adjustment_out',
+        'production_out',
+        'sales',
+        'purchase_return',
+        'damage',
+        'loss',
+    ];
+
+    /**
+     * @var array<string, string>
+     */
+    public const TYPE_LABELS = [
+        'purchase'        => 'استلام مشتريات',
+        'sales'           => 'منصرف مبيعات',
+        'out'             => 'صرف تشغيل / أقسام',
+        'in'              => 'إضافة مخزنية',
+        'transfer_in'     => 'تحويل وارد',
+        'transfer_out'    => 'تحويل صادر',
+        'adjustment_in'   => 'تسوية جردية (فائض)',
+        'adjustment_out'  => 'تسوية جردية (عجز)',
+        'opening_balance' => 'رصيد افتتاحي',
+        'production_in'   => 'إنتاج تام وارد',
+        'production_out'  => 'خامات منصرفة للإنتاج',
+        'purchase_return' => 'مردود مشتريات',
+        'damage'          => 'إتلاف بضاعة',
+        'loss'            => 'فاقد وتسريب',
+    ];
+
     protected $table = 'inventory_stock_movements';
 
     protected $fillable = [
@@ -24,6 +74,7 @@ class StockMovement extends Model
         'serial_id',
         'movement_type',
         'quantity',
+        'base_quantity',
         'unit_cost',
         'total_cost',
         'balance_after_movement',
@@ -39,6 +90,7 @@ class StockMovement extends Model
         'batch_id' => 'integer',
         'serial_id' => 'integer',
         'quantity' => 'decimal:4',
+        'base_quantity' => 'decimal:4',
         'unit_cost' => 'decimal:4',
         'total_cost' => 'decimal:4',
         'balance_after_movement' => 'decimal:4',
@@ -75,11 +127,11 @@ class StockMovement extends Model
     }
 
     /**
-     * وحدة قياس الحركة
+     * وحدة قياس الحركة، حتى لو أزيلت من بطاقة الصنف لاحقاً
      */
     public function productUnit(): BelongsTo
     {
-        return $this->belongsTo(ProductUnit::class, 'product_unit_id');
+        return $this->belongsTo(ProductUnit::class, 'product_unit_id')->withTrashed();
     }
 
     /**

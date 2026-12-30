@@ -18,9 +18,17 @@ class CustodyLogResource extends JsonResource
         return [
             'id' => $this->id,
             'custody_id' => $this->custody_id,
+            'custody' => $this->whenLoaded('custody', fn () => $this->custody ? [
+                'id' => $this->custody->id,
+                'code' => $this->custody->code,
+                'item_name' => $this->custody->item_name,
+                'reference_number' => $this->custody->reference_number,
+                'estimated_value' => (float) $this->custody->estimated_value,
+            ] : null),
             'action' => $this->action?->value,
             'action_label' => $this->action?->label(),
-            'action_date' => $this->action_date?->toDateString(),
+            'quantity' => $this->quantity,
+            'action_date' =>$this->action_date?->toDateString(),
             'condition' => $this->condition?->value,
             'condition_label' => $this->condition?->label(),
             'notes' => $this->notes,
@@ -44,7 +52,7 @@ class CustodyLogResource extends JsonResource
             'performed_by' => $this->performed_by,
             'performer' => $this->whenLoaded('performer', fn () => $this->performer ? [
                 'id' => $this->performer->id,
-                'name' => $this->performer->name,
+                'name' => $this->performer->full_name,
             ] : null),
             'documents' => DocumentResource::collection($this->whenLoaded('documents')),
             'created_at' => $this->created_at?->toIso8601String(),

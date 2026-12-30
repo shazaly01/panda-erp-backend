@@ -9,6 +9,7 @@ use App\Modules\Accounting\Models\CostCenter;
 use App\Modules\HR\Models\Department;
 use App\Modules\Inventory\Models\StockMovement;
 use App\Modules\Inventory\Models\Warehouse;
+use App\Modules\Kitchen\Models\KitchenSection;
 use App\Modules\Purchasing\Enums\IssueStatus;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -29,6 +30,7 @@ class PurchaseIssue extends Model
         'warehouse_id',
         'department_id',
         'cost_center_id',
+        'kitchen_section_id',
         'recipient_id',
         'issue_date',
         'status',
@@ -49,6 +51,7 @@ class PurchaseIssue extends Model
         'warehouse_id' => 'integer',
         'department_id' => 'integer',
         'cost_center_id' => 'integer',
+        'kitchen_section_id' => 'integer',
         'journal_entry_id' => 'integer',
         'recipient_id' => 'integer',
         'issued_by' => 'integer',
@@ -75,6 +78,11 @@ class PurchaseIssue extends Model
     public function costCenter(): BelongsTo
     {
         return $this->belongsTo(CostCenter::class, 'cost_center_id');
+    }
+
+    public function kitchenSection(): BelongsTo
+    {
+        return $this->belongsTo(KitchenSection::class, 'kitchen_section_id')->withTrashed();
     }
 
     public function recipient(): BelongsTo

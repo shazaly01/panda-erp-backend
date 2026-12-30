@@ -15,7 +15,7 @@ use App\Modules\Purchasing\Models\PurchaseIssue;
 use Illuminate\Validation\ValidationException;
 
 /**
- * تحميل تكلفة المواد المنصرفة على مركز تكلفة (مشروع).
+ * تحميل تكلفة المواد المنصرفة على مركز تكلفة (مشروع)، أو على حساب المواد الخام لقسم مطبخ.
  * يعمل فقط للإذن الذي حُدد له مركز تكلفة، والإذن بدونه يبقى حركة مخزنية بلا قيد.
  */
 class IssueCostingService
@@ -69,13 +69,13 @@ class IssueCostingService
             $this->assertDateIsOpen($this->dateOf($entry));
         }
 
-        $issue->load('warehouse');
+        $issue->load(['warehouse', 'kitchenSection']);
         $description = "مواد مصروفة بإذن الصرف رقم: {$issue->issue_number}";
         $dto = new JournalEntryDto(
             date: $date,
             details: [
                 new JournalEntryDetailDto(
-                    account_id: $this->mappings->getAccountId('inventory_issue_expense'),
+                    account_id: $issue->kitchenSection->expense_account_id ?? $this->mappings->getAccountId('inventory_issue_expense'),
                     debit: $amount,
                     credit: 0.0,
                     cost_center_id: $issue->cost_center_id,

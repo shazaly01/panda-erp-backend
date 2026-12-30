@@ -22,7 +22,8 @@ class CreateCustodyFromIssueRequest extends FormRequest
     {
         return [
             'purchase_issue_id' => ['required', 'integer', 'exists:purchasing_issues,id'],
-            'employee_id' => ['required', 'integer', 'exists:employees,id'],
+            // بدون موظف تدخل الكمية مخزن العهد وتُوزَّع لاحقاً
+            'employee_id' => ['nullable', 'integer', 'exists:employees,id'],
             'category_id' => ['nullable', 'integer', 'exists:hr_custody_categories,id'],
             'received_date' => ['nullable', 'date'],
             'condition' => ['nullable', 'string', Rule::in(CustodyCondition::values())],

@@ -20,6 +20,7 @@ class CustodyLog extends Model
     protected $fillable = [
         'custody_id',
         'action',
+        'quantity',
         'from_employee_id',
         'to_employee_id',
         'warehouse_id',
@@ -32,6 +33,7 @@ class CustodyLog extends Model
     protected $casts = [
         'custody_id' => 'integer',
         'action' => CustodyLogAction::class,
+        'quantity' => 'integer',
         'from_employee_id' => 'integer',
         'to_employee_id' => 'integer',
         'warehouse_id' => 'integer',

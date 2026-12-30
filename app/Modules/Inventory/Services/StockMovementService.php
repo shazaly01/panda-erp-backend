@@ -17,27 +17,12 @@ class StockMovementService
     /**
      * أنواع الحركات المضيفة للمخزون (Inflows)
      */
-    protected array $inflowTypes = [
-        'in',
-        'transfer_in',
-        'adjustment_in',
-        'production_in',
-        'purchase',
-        'opening_balance',
-    ];
+    protected array $inflowTypes = StockMovement::INFLOW_TYPES;
 
     /**
      * أنواع الحركات الخافضة للمخزون (Outflows)
      */
-    protected array $outflowTypes = [
-        'out',
-        'transfer_out',
-        'adjustment_out',
-        'production_out',
-        'sales',
-        'damage',
-        'loss',
-    ];
+    protected array $outflowTypes = StockMovement::OUTFLOW_TYPES;
 
     /**
      * تسجيل حركة مخزنية جديدة وتحديث المخزون اللحظي بالوحدة الأساسية
@@ -80,7 +65,8 @@ class StockMovementService
                 $conversionFactor = 1.0;
             }
 
-            $baseQuantity = $quantity * $conversionFactor;
+            // بنفس دقة عمود الرصيد، فيبقى الرصيد مساوياً لمجموع حركاته
+            $baseQuantity = round($quantity * $conversionFactor, 4);
 
             // 2. التحقق من اتجاه الحركة
             $isAdd = in_array($movementType, $this->inflowTypes, true);
@@ -135,6 +121,7 @@ class StockMovementService
                 'serial_id'              => $serialId,
                 'movement_type'          => $movementType,
                 'quantity'               => $quantity,
+                'base_quantity'          => $baseQuantity,
                 'unit_cost'              => $unitCost,
                 'total_cost'             => $totalCost,
                 'balance_after_movement' => $stock->quantity,
@@ -160,19 +147,10 @@ class StockMovementService
         DB::transaction(function () use ($reference) {
             $movements = StockMovement::where('reference_type', $reference->getMorphClass())
                 ->where('reference_id', $reference->getKey())
-                ->with('productUnit')
                 ->get();
 
             foreach ($movements as $movement) {
-                $conversionFactor = 1.0;
-                if ($movement->productUnit) {
-                    $conversionFactor = (float) $movement->productUnit->conversion_factor;
-                    if ($conversionFactor <= 0) {
-                        $conversionFactor = 1.0;
-                    }
-                }
-
-                $baseQuantity = (float) $movement->quantity * $conversionFactor;
+                $baseQuantity = (float) $movement->base_quantity;
                 $isAdd = in_array($movement->movement_type, $this->inflowTypes, true);
 
                 $stock = ProductStock::withTrashed()
@@ -189,6 +167,20 @@ class StockMovementService
                     } else {
                         $stock->increment('quantity', $baseQuantity);
                     }
+                }
+
+                // الحركات اللاحقة على نفس الرصيد سُجّل رصيدها شاملاً هذه الحركة
+                $laterMovements = StockMovement::withTrashed()
+                    ->where('id', '>', $movement->id)
+                    ->where('warehouse_id', $movement->warehouse_id)
+                    ->where('product_id', $movement->product_id)
+                    ->where('location_id', $movement->location_id)
+                    ->where('batch_id', $movement->batch_id);
+
+                if ($isAdd) {
+                    $laterMovements->decrement('balance_after_movement', $baseQuantity);
+                } else {
+                    $laterMovements->increment('balance_after_movement', $baseQuantity);
                 }
 
                 // الحذف الحقيقي والتطهير التام للحركة القديمة

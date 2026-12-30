@@ -113,9 +113,11 @@ class EmployeeController extends Controller
         ) {
             $activeCustodies = \App\Modules\HR\Models\Custody::assignedTo((int) $employee->id)->get(['id', 'code', 'item_name', 'estimated_value']);
             if ($activeCustodies->isNotEmpty()) {
+                $heldPieces = (int) \App\Modules\HR\Models\CustodyHolding::heldBy((int) $employee->id)->sum('quantity');
+
                 return response()->json([
-                    'message' => "لا يمكن تغيير حالة الموظف قبل إخلاء طرفه؛ لديه عدد ({$activeCustodies->count()}) عهدة عينية غير مُرجعة.",
-                    'active_custodies_count' => $activeCustodies->count(),
+                    'message' => "لا يمكن تغيير حالة الموظف قبل إخلاء طرفه؛ لديه عدد ({$heldPieces}) قطعة عهدة غير مُرجعة. استلمها من شاشة العهد، تبويب «عهد موظف».",
+                    'active_custodies_count' => $heldPieces,
                     'active_custodies' => $activeCustodies,
                 ], 422);
             }
@@ -137,10 +139,10 @@ class EmployeeController extends Controller
             ], 422);
         }
 
-        $activeCustodiesCount = \App\Modules\HR\Models\Custody::assignedTo((int) $employee->id)->count();
+        $activeCustodiesCount = (int) \App\Modules\HR\Models\CustodyHolding::heldBy((int) $employee->id)->sum('quantity');
         if ($activeCustodiesCount > 0) {
             return response()->json([
-                'message' => "لا يمكن أرشفة الموظف لوجود عدد ({$activeCustodiesCount}) عهدة عينية بذمته. يرجى إرجاعها أو نقلها أولاً."
+                'message' => "لا يمكن أرشفة الموظف لوجود عدد ({$activeCustodiesCount}) قطعة عهدة بذمته. يرجى إرجاعها أو نقلها أولاً."
             ], 422);
         }
 

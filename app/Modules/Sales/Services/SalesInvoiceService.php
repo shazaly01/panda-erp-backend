@@ -5,8 +5,6 @@ declare(strict_types=1);
 namespace App\Modules\Sales\Services;
 
 use App\Models\User;
-use App\Modules\Accounting\Models\BankAccount;
-use App\Modules\Accounting\Models\Box;
 use App\Modules\Accounting\Models\CostCenter;
 use App\Modules\Accounting\Models\Currency;
 use App\Modules\Core\Services\SequenceService;
@@ -15,7 +13,9 @@ use App\Modules\Inventory\Models\Product;
 use App\Modules\Inventory\Models\ProductStock;
 use App\Modules\Inventory\Models\ProductUnit;
 use App\Modules\Inventory\Models\Warehouse;
+use App\Modules\Inventory\Services\RecipeService;
 use App\Modules\Inventory\Services\StockMovementService;
+use App\Modules\Kitchen\Services\SalesConsumptionService;
 use App\Modules\Sales\Models\PosShift;
 use App\Modules\Sales\Models\PosTable;
 use App\Modules\Sales\Models\PosTerminal;
@@ -33,7 +33,9 @@ class SalesInvoiceService
     public function __construct(
         protected SequenceService $sequenceService,
         protected StockMovementService $stockMovementService,
-        protected SalesAccountingService $salesAccountingService
+        protected SalesAccountingService $salesAccountingService,
+        protected RecipeService $recipes,
+        protected SalesConsumptionService $kitchen
     ) {}
 
     public function paginate(array $filters = [], int $perPage = 15): LengthAwarePaginator
@@ -376,8 +378,20 @@ class SalesInvoiceService
                 return $this->post($invoice->fresh(), $userId);
             }
 
+            $this->syncOpenTableConsumption($invoice, $userId);
+
             return $this->find($invoice->id);
         });
+    }
+
+    /**
+     * طلب الطاولة المفتوحة يُخصم من عهدة الطباخ المستلم لحظة الطلب، لا لحظة الدفع
+     */
+    protected function syncOpenTableConsumption(SalesInvoice $invoice, int $userId): void
+    {
+        if ($invoice->status === 'draft' && ($invoice->pos_table_id !== null || $this->kitchen->isTracked($invoice))) {
+            $this->kitchen->sync($invoice, $userId);
+        }
     }
 
     public function update(SalesInvoice $invoice, array $data, int $userId): SalesInvoice
@@ -415,6 +429,7 @@ class SalesInvoiceService
             }
 
             $wasPosted = ($invoice->posting_status === 'posted');
+            $originallyPostedAt = $wasPosted ? $invoice->posted_at : null;
 
             if ($wasPosted) {
                 $this->stockMovementService->clearDocumentMovements($invoice);
@@ -574,7 +589,7 @@ class SalesInvoiceService
                 if ($invoice->status === 'draft') {
                     $invoice->update(['status' => 'confirmed']);
                 }
-                return $this->post($invoice->fresh(), $userId);
+                return $this->post($invoice->fresh(), $userId, $originallyPostedAt);
             }
 
             // دعم إغلاق وترحيل الفواتير المعلّقة والطاولات المفتوحة في خطوة ذرية واحدة
@@ -584,6 +599,8 @@ class SalesInvoiceService
                 }
                 return $this->post($invoice->fresh(), $userId);
             }
+
+            $this->syncOpenTableConsumption($invoice, $userId);
 
             return $this->find($invoice->id);
         });
@@ -600,6 +617,8 @@ class SalesInvoiceService
                 $this->stockMovementService->clearDocumentMovements($invoice);
                 $this->salesAccountingService->deleteInvoiceJournalEntries($invoice);
             }
+
+            $this->kitchen->release($invoice, $invoice->updated_by);
 
             $invoice->payments()->delete();
             $invoice->items()->delete();
@@ -626,7 +645,11 @@ class SalesInvoiceService
         return $this->find($invoice->id);
     }
 
-    public function post(SalesInvoice $invoice, int $userId): SalesInvoice
+    /**
+     * $originallyPostedAt يُمرَّر عند إعادة ترحيل فاتورة عُدّلت، فيبقى وقت ترحيلها وتاريخ تحصيلها،
+     * ويُنسب استهلاك المطبخ لطباخ وقت البيع لا وقت التعديل
+     */
+    public function post(SalesInvoice $invoice, int $userId, ?Carbon $originallyPostedAt = null): SalesInvoice
     {
         if ($invoice->status !== 'confirmed') {
             throw new RuntimeException('يجب تأكيد الفاتورة أولاً قبل الترحيل.');
@@ -636,7 +659,10 @@ class SalesInvoiceService
             throw new RuntimeException('الفاتورة مرحلة بالفعل مسبقاً.');
         }
 
-        return DB::transaction(function () use ($invoice, $userId): SalesInvoice {
+        return DB::transaction(function () use ($invoice, $userId, $originallyPostedAt): SalesInvoice {
+            // أصناف أقسام المطبخ تُخصم من عهدة القسم، وموادها صُرفت مصروفاً فلا حركة مخزون ولا تكلفة مبيعات لها هنا
+            $this->kitchen->sync($invoice, $userId, $originallyPostedAt);
+
             $invoice->loadMissing(['items.product', 'payments.box', 'payments.bankAccount', 'shift.terminal']);
 
             $terminal = $invoice->shift?->terminal;
@@ -648,7 +674,7 @@ class SalesInvoiceService
             // 2. توليد حركات خصم المخزون اللحظية لكل بند وفق السياسة المخزنية الفعلية للصنف
             foreach ($invoice->items as $item) {
                 $product = $item->product;
-                if (! $product || $product->skipsStockTracking()) {
+                if (! $product || $product->skipsStockTracking() || $item->kitchen_section_id !== null) {
                     continue;
                 }
 
@@ -703,29 +729,16 @@ class SalesInvoiceService
 
             // 4. توليد وترحيل قيود الدفعات المقبوضة باستخدام الحساب المحاسبي الفعلي للصندوق أو البنك
             foreach ($invoice->payments as $payment) {
-                $paymentAccountId = 0;
+                $paymentAccountId = $this->salesAccountingService->paymentAccountId($payment);
 
-                if ($payment->box_id) {
-                    $box = $payment->box ?? Box::find($payment->box_id);
-                    $paymentAccountId = (int) ($box?->account_id ?? 0);
-                    if ($paymentAccountId <= 0) {
-                        throw new RuntimeException('الصندوق النقدي المحدد غير مربوط بحساب محاسبي في دليل الحسابات.');
-                    }
-                } elseif ($payment->bank_account_id) {
-                    $bankAccount = $payment->bankAccount ?? BankAccount::find($payment->bank_account_id);
-                    $paymentAccountId = (int) ($bankAccount?->account_id ?? 0);
-                    if ($paymentAccountId <= 0) {
-                        throw new RuntimeException('الحساب البنكي المحدد غير مربوط بحساب محاسبي في دليل الحسابات.');
-                    }
-                }
-
-                if ($paymentAccountId > 0) {
+                if ($paymentAccountId !== null) {
                     $this->salesAccountingService->createInvoicePaymentJournalEntry(
                         invoice: $invoice,
                         amount: (float) $payment->amount,
                         paymentAccountId: $paymentAccountId,
                         referenceNumber: $payment->transaction_reference,
-                        notes: $payment->notes
+                        notes: $payment->notes,
+                        date: $originallyPostedAt !== null ? $payment->payment_date?->toDateString() : null
                     );
                 }
             }
@@ -733,7 +746,7 @@ class SalesInvoiceService
             // 5. تحديث حالة الترحيل
             $invoice->update([
                 'posting_status' => 'posted',
-                'posted_at' => Carbon::now(),
+                'posted_at' => $originallyPostedAt ?? Carbon::now(),
                 'updated_by' => $userId,
             ]);
 
@@ -756,6 +769,8 @@ class SalesInvoiceService
                 $this->stockMovementService->clearDocumentMovements($invoice);
                 $this->salesAccountingService->deleteInvoiceJournalEntries($invoice);
             }
+
+            $this->kitchen->release($invoice, $userId);
 
             $invoice->update([
                 'status' => 'cancelled',
@@ -888,7 +903,7 @@ class SalesInvoiceService
 
         foreach ($invoice->items as $item) {
             $product = $item->product ?? Product::find($item->product_id);
-            if (! $product || $product->skipsStockTracking()) {
+            if (! $product || $product->skipsStockTracking() || $item->kitchen_section_id !== null) {
                 continue;
             }
 
@@ -1069,75 +1084,17 @@ class SalesInvoiceService
 
     protected function getActiveProductBom(int $productId): ?Bom
     {
-        return Bom::with(['items.rawMaterial', 'items.productUnit', 'productUnit'])
-            ->where('product_id', $productId)
-            ->where('is_active', true)
-            ->orderByDesc('is_default')
-            ->first();
+        return $this->recipes->activeBom($productId);
     }
 
     protected function decomposeBomItems(Bom $bom, float $soldBaseQuantity): array
     {
-        $bomOutputQty = (float) $bom->quantity > 0 ? (float) $bom->quantity : 1.0;
-        $bomOutputUnitFactor = $bom->productUnit && (float) $bom->productUnit->conversion_factor > 0
-            ? (float) $bom->productUnit->conversion_factor
-            : 1.0;
-        $bomBaseOutput = $bomOutputQty * $bomOutputUnitFactor;
-        $multiplier = $soldBaseQuantity / $bomBaseOutput;
-
-        $breakdown = [];
-
-        foreach ($bom->items as $bomItem) {
-            $rawMaterial = $bomItem->rawMaterial;
-            if (! $rawMaterial) {
-                continue;
-            }
-
-            $wasteFactor = 1.0 + ((float) $bomItem->waste_percentage / 100);
-            $componentQty = (float) $bomItem->quantity * $wasteFactor * $multiplier;
-
-            $rawProductUnit = $bomItem->productUnit
-                ?? $this->resolveProductUnit((int) $rawMaterial->id, null);
-
-            $rawUnitId = $rawProductUnit ? (int) $rawProductUnit->id : $this->resolveProductUnitId((int) $rawMaterial->id, null);
-            $rawUnitFactor = $rawProductUnit && (float) $rawProductUnit->conversion_factor > 0
-                ? (float) $rawProductUnit->conversion_factor
-                : 1.0;
-
-            $rawBaseCost = (float) $rawMaterial->cost_price;
-            $rawUnitCost = round($rawBaseCost * $rawUnitFactor, 4);
-
-            $breakdown[] = [
-                'product_id' => (int) $rawMaterial->id,
-                'product_name' => $rawMaterial->name,
-                'product_unit_id' => $rawUnitId,
-                'quantity' => round($componentQty, 6),
-                'base_quantity' => round($componentQty * $rawUnitFactor, 6),
-                'unit_cost' => $rawUnitCost,
-            ];
-        }
-
-        return $breakdown;
+        return $this->recipes->decompose($bom, $soldBaseQuantity);
     }
 
     protected function resolveProductUnit(int $productId, ?int $unitId): ?ProductUnit
     {
-        if ($unitId) {
-            $productUnit = ProductUnit::where('product_id', $productId)
-                ->where(function (Builder $builder) use ($unitId): void {
-                    $builder->where('id', $unitId)
-                        ->orWhere('unit_id', $unitId);
-                })
-                ->first();
-
-            if ($productUnit) {
-                return $productUnit;
-            }
-        }
-
-        return ProductUnit::where('product_id', $productId)
-            ->orderByDesc('is_base_unit')
-            ->first();
+        return $this->recipes->resolveProductUnit($productId, $unitId);
     }
 
     /**
@@ -1192,11 +1149,6 @@ class SalesInvoiceService
 
     protected function resolveProductUnitId(int $productId, ?int $unitId): int
     {
-        $productUnit = $this->resolveProductUnit($productId, $unitId);
-        if ($productUnit) {
-            return (int) $productUnit->id;
-        }
-
-        return $unitId ?? 1;
+        return $this->recipes->resolveProductUnitId($productId, $unitId);
     }
 }

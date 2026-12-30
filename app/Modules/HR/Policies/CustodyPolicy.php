@@ -30,7 +30,7 @@ class CustodyPolicy
     public function view(User $user, Custody $custody): bool
     {
         return $this->viewAny($user)
-            || ($user->employee_id !== null && (int) $user->employee_id === (int) $custody->employee_id);
+            || ($user->employee_id !== null && $custody->holdings()->heldBy((int) $user->employee_id)->exists());
     }
 
     public function create(User $user): bool

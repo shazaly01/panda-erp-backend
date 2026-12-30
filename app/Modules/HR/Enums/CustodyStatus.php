@@ -17,13 +17,13 @@ enum CustodyStatus: string
     public function label(): string
     {
         return match ($this) {
-            self::Available => 'متاحة',
+            self::Available => 'في المخزن',
             self::Assigned => 'بعهدة موظف',
             self::InMaintenance => 'تحت الصيانة',
             self::Damaged => 'تالفة',
             self::Lost => 'مفقودة',
-            self::Retired => 'مُكهّنة / مستبعدة',
-            self::ReturnedToWarehouse => 'مُرجعة للمخزن',
+            self::Retired => 'مستهلكة / مستبعدة',
+            self::ReturnedToWarehouse => 'أُعيدت لمخزن البضاعة',
         };
     }
 

@@ -9,8 +9,10 @@ use App\Models\User;
 use App\Modules\HR\Http\Requests\Disciplinary\CancelDisciplinaryActionRequest;
 use App\Modules\HR\Http\Requests\Disciplinary\StoreDisciplinaryActionRequest;
 use App\Modules\HR\Http\Resources\EmployeeDisciplinaryActionResource;
+use App\Modules\HR\Models\CustodyHolding;
 use App\Modules\HR\Models\Employee;
 use App\Modules\HR\Models\EmployeeDisciplinaryAction;
+use App\Modules\HR\Models\ViolationEscalationRule;
 use App\Modules\HR\Models\ViolationType;
 use App\Modules\HR\Services\DisciplinaryEngineService;
 use Carbon\Carbon;
@@ -228,9 +230,17 @@ class EmployeeDisciplinaryActionController extends Controller
         try {
             $approved = $this->disciplinaryEngine->approveAction($disciplinaryAction, Auth::id());
 
+            // الفصل لا يتوقف بسبب العهد، لكن من اعتمده يعرف أن على الموظف عهداً لم تُستلم
+            $heldPieces = $approved->action_type === ViolationEscalationRule::ACTION_TERMINATION
+                ? (int) CustodyHolding::heldBy((int) $approved->employee_id)->sum('quantity')
+                : 0;
+
             return response()->json([
-                'message' => 'تم اعتماد الجزاء التأديبي وتنفيذ أثره بنجاح.',
+                'message' => $heldPieces > 0
+                    ? "تم اعتماد الجزاء وإنهاء خدمة الموظف. تنبيه: عنده ({$heldPieces}) قطعة عهدة لم تُستلم بعد؛ استلمها من شاشة العهد، تبويب «عهد موظف»."
+                    : 'تم اعتماد الجزاء التأديبي وتنفيذ أثره بنجاح.',
                 'data'    => new EmployeeDisciplinaryActionResource($approved),
+                'held_custodies_count' => $heldPieces,
             ]);
         } catch (Exception $e) {
             return response()->json([

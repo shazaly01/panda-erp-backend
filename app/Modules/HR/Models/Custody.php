@@ -6,7 +6,6 @@ namespace App\Modules\HR\Models;
 
 use App\Models\Document;
 use App\Models\User;
-use App\Modules\HR\Enums\CustodyCondition;
 use App\Modules\HR\Enums\CustodySourceType;
 use App\Modules\HR\Enums\CustodyStatus;
 use App\Modules\Inventory\Models\Product;
@@ -31,16 +30,12 @@ class Custody extends Model
     protected $fillable = [
         'code',
         'category_id',
-        'employee_id',
         'item_name',
         'brand',
         'model',
         'reference_number',
+        'quantity',
         'purchase_date',
-        'received_date',
-        'return_date',
-        'condition',
-        'status',
         'estimated_value',
         'source_type',
         'purchase_issue_id',
@@ -56,12 +51,8 @@ class Custody extends Model
 
     protected $casts = [
         'category_id' => 'integer',
-        'employee_id' => 'integer',
+        'quantity' => 'integer',
         'purchase_date' => 'date',
-        'received_date' => 'date',
-        'return_date' => 'date',
-        'condition' => CustodyCondition::class,
-        'status' => CustodyStatus::class,
         'estimated_value' => 'decimal:2',
         'source_type' => CustodySourceType::class,
         'purchase_issue_id' => 'integer',
@@ -79,9 +70,12 @@ class Custody extends Model
         return $this->belongsTo(CustodyCategory::class, 'category_id');
     }
 
-    public function employee(): BelongsTo
+    /**
+     * أين توجد كمية العهدة الآن. الحالة والموظف يُقرآن من هنا فقط
+     */
+    public function holdings(): HasMany
     {
-        return $this->belongsTo(Employee::class, 'employee_id');
+        return $this->hasMany(CustodyHolding::class, 'custody_id')->orderBy('id');
     }
 
     public function logs(): HasMany
@@ -136,8 +130,17 @@ class Custody extends Model
 
     public function scopeAssignedTo(Builder $query, int $employeeId): Builder
     {
-        return $query->where('employee_id', $employeeId)
-            ->where('status', CustodyStatus::Assigned->value);
+        return $query->whereHas('holdings', fn (Builder $holding) => $holding
+            ->where('employee_id', $employeeId)
+            ->where('status', CustodyStatus::Assigned->value));
+    }
+
+    /**
+     * القطعة التي لها رقم تسلسلي أو لوحة تبقى قطعة واحدة في سجلها
+     */
+    public function isSinglePiece(): bool
+    {
+        return filled($this->reference_number) || $this->stock_serial_id !== null;
     }
 
     public function canReturnToWarehouse(): bool

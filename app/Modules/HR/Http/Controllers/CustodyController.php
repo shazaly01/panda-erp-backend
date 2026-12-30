@@ -5,15 +5,22 @@ declare(strict_types=1);
 namespace App\Modules\HR\Http\Controllers;
 
 use App\Http\Controllers\Controller;
+use App\Modules\HR\Http\Requests\Custody\AdjustCustodyQuantityRequest;
 use App\Modules\HR\Http\Requests\Custody\AssignCustodyRequest;
+use App\Modules\HR\Http\Requests\Custody\AssignCustodyToManyRequest;
+use App\Modules\HR\Http\Requests\Custody\AssignEmployeeCustodiesRequest;
 use App\Modules\HR\Http\Requests\Custody\CreateCustodyFromIssueRequest;
 use App\Modules\HR\Http\Requests\Custody\CustodyLifecycleActionRequest;
+use App\Modules\HR\Http\Requests\Custody\ReceiveEmployeeCustodiesRequest;
 use App\Modules\HR\Http\Requests\Custody\ReturnCustodyRequest;
 use App\Modules\HR\Http\Requests\Custody\StoreCustodyRequest;
 use App\Modules\HR\Http\Requests\Custody\TransferCustodyRequest;
 use App\Modules\HR\Http\Requests\Custody\UpdateCustodyRequest;
+use App\Modules\HR\Http\Resources\CustodyHoldingResource;
+use App\Modules\HR\Http\Resources\CustodyLogResource;
 use App\Modules\HR\Http\Resources\CustodyResource;
 use App\Modules\HR\Models\Custody;
+use App\Modules\HR\Models\Employee;
 use App\Modules\HR\Services\CustodyService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -34,6 +41,7 @@ class CustodyController extends Controller
         $custodies = $this->custodyService->paginate(
             $request->only([
                 'search',
+                'similar_name',
                 'status',
                 'condition',
                 'category_id',
@@ -62,15 +70,27 @@ class CustodyController extends Controller
         $this->authorize('create', Custody::class);
 
         try {
-            $custody = $this->custodyService->create(
-                $request->validated(),
-                (int) $request->user()->id
-            );
+            $validated = $request->validated();
+
+            if (! empty($validated['serial_numbers'])) {
+                $custodies = $this->custodyService->createWithSerials(
+                    $validated,
+                    $validated['serial_numbers'],
+                    (int) $request->user()->id
+                );
+
+                return response()->json([
+                    'message' => "تم إضافة ({$custodies->count()}) عهدة بأرقامها التسلسلية بنجاح.",
+                    'data' => CustodyResource::collection($custodies),
+                ], 201);
+            }
+
+            $custody = $this->custodyService->create($validated, (int) $request->user()->id);
 
             return response()->json([
-                'message' => $custody->employee_id
+                'message' => ! empty($validated['employee_id'])
                     ? 'تم إضافة العهدة وتسليمها للموظف بنجاح.'
-                    : 'تم إضافة العهدة بنجاح.',
+                    : 'تم إضافة العهدة إلى المخزن بنجاح.',
                 'data' => new CustodyResource($custody),
             ], 201);
         } catch (RuntimeException $e) {
@@ -122,6 +142,28 @@ class CustodyController extends Controller
         }
     }
 
+    public function adjustQuantity(AdjustCustodyQuantityRequest $request, Custody $custody): JsonResponse
+    {
+        $this->authorize('update', $custody);
+
+        try {
+            $validated = $request->validated();
+            $userId = (int) $request->user()->id;
+            $updated = $validated['mode'] === 'add'
+                ? $this->custodyService->addQuantity($custody, $validated, $userId)
+                : $this->custodyService->correctQuantity($custody, $validated, $userId);
+
+            return response()->json([
+                'message' => $validated['mode'] === 'add'
+                    ? 'تمت زيادة الكمية في المخزن بنجاح.'
+                    : 'تم تصحيح الكمية بنجاح.',
+                'data' => new CustodyResource($updated),
+            ]);
+        } catch (RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+    }
+
     public function assign(AssignCustodyRequest $request, Custody $custody): JsonResponse
     {
         $this->authorize('manage', $custody);
@@ -137,6 +179,52 @@ class CustodyController extends Controller
 
             return response()->json([
                 'message' => 'تم تسليم العهدة للموظف بنجاح.',
+                'data' => new CustodyResource($updated),
+            ]);
+        } catch (RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+    }
+
+    public function assignToMany(AssignCustodyToManyRequest $request, Custody $custody): JsonResponse
+    {
+        $this->authorize('manage', $custody);
+
+        try {
+            $validated = $request->validated();
+            $updated = $this->custodyService->assignToMany(
+                $custody,
+                $validated['lines'],
+                $validated,
+                (int) $request->user()->id
+            );
+
+            return response()->json([
+                'message' => count($validated['lines']) === 1
+                    ? 'تم تسليم العهدة للموظف بنجاح.'
+                    : 'تم تسليم العهدة لعدد (' . count($validated['lines']) . ') موظفين بنجاح.',
+                'data' => new CustodyResource($updated),
+            ]);
+        } catch (RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+    }
+
+    public function receive(ReceiveEmployeeCustodiesRequest $request, Custody $custody): JsonResponse
+    {
+        $this->authorize('manage', $custody);
+
+        try {
+            $validated = $request->validated();
+            $updated = $this->custodyService->receiveCustody(
+                $custody,
+                $validated['lines'],
+                $validated,
+                (int) $request->user()->id
+            );
+
+            return response()->json([
+                'message' => 'تم استلام العهدة بنجاح.',
                 'data' => new CustodyResource($updated),
             ]);
         } catch (RuntimeException $e) {
@@ -299,13 +387,13 @@ class CustodyController extends Controller
             $validated = $request->validated();
             $custodies = $this->custodyService->createFromPurchaseIssue(
                 (int) $validated['purchase_issue_id'],
-                (int) $validated['employee_id'],
+                ! empty($validated['employee_id']) ? (int) $validated['employee_id'] : null,
                 $validated,
                 (int) $request->user()->id
             );
 
             return response()->json([
-                'message' => "تم تسجيل عدد ({$custodies->count()}) عهدة من إذن الصرف بنجاح.",
+                'message' => "تم تسجيل عدد ({$custodies->sum('quantity')}) قطعة عهدة من إذن الصرف بنجاح.",
                 'data' => CustodyResource::collection($custodies),
             ], 201);
         } catch (RuntimeException $e) {
@@ -313,20 +401,77 @@ class CustodyController extends Controller
         }
     }
 
-    public function employeeClearance(int $employeeId): JsonResponse
+    public function employeeClearance(Request $request, int $employeeId): JsonResponse
     {
         $this->authorize('viewAny', Custody::class);
 
+        $data = $this->clearanceData($employeeId);
+
+        if ($request->boolean('with_history')) {
+            $data['settlements'] = CustodyLogResource::collection($this->custodyService->getEmployeeSettlements($employeeId));
+        }
+
+        return response()->json(['data' => $data]);
+    }
+
+    public function assignToEmployee(AssignEmployeeCustodiesRequest $request, Employee $employee): JsonResponse
+    {
+        $this->authorize('manage', Custody::class);
+
+        try {
+            $validated = $request->validated();
+            $this->custodyService->assignManyToEmployee(
+                (int) $employee->id,
+                $validated['lines'],
+                $validated,
+                (int) $request->user()->id
+            );
+
+            return response()->json([
+                'message' => 'تم تسليم العهد للموظف بنجاح.',
+                'data' => $this->clearanceData((int) $employee->id),
+            ]);
+        } catch (RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+    }
+
+    public function receiveFromEmployee(ReceiveEmployeeCustodiesRequest $request, Employee $employee): JsonResponse
+    {
+        $this->authorize('manage', Custody::class);
+
+        try {
+            $validated = $request->validated();
+            $this->custodyService->receiveFromEmployee(
+                (int) $employee->id,
+                $validated['lines'],
+                $validated,
+                (int) $request->user()->id
+            );
+
+            return response()->json([
+                'message' => 'تم استلام العهد من الموظف بنجاح.',
+                'data' => $this->clearanceData((int) $employee->id),
+            ]);
+        } catch (RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    protected function clearanceData(int $employeeId): array
+    {
         $clearance = $this->custodyService->getEmployeeClearanceStatus($employeeId);
 
-        return response()->json([
-            'data' => [
-                'employee_id' => $clearance['employee_id'],
-                'is_clear' => $clearance['is_clear'],
-                'active_custodies_count' => $clearance['active_custodies_count'],
-                'total_estimated_value' => $clearance['total_estimated_value'],
-                'custodies' => CustodyResource::collection($clearance['custodies']),
-            ],
-        ]);
+        return [
+            'employee_id' => $clearance['employee_id'],
+            'is_clear' => $clearance['is_clear'],
+            'active_custodies_count' => $clearance['active_custodies_count'],
+            'total_estimated_value' => $clearance['total_estimated_value'],
+            'custodies' => CustodyResource::collection($clearance['custodies']),
+            'holdings' => CustodyHoldingResource::collection($clearance['holdings']),
+        ];
     }
 }

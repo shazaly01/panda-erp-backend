@@ -16,6 +16,9 @@ enum CustodyLogAction: string
     case Damaged = 'damaged';
     case Lost = 'lost';
     case Retired = 'retired';
+    case Consumed = 'consumed';
+    case QuantityAdded = 'quantity_added';
+    case QuantityReduced = 'quantity_reduced';
 
     public function label(): string
     {
@@ -30,6 +33,9 @@ enum CustodyLogAction: string
             self::Damaged => 'تسجيل تلف',
             self::Lost => 'تسجيل فقدان',
             self::Retired => 'تكهين / استبعاد',
+            self::Consumed => 'استُهلكت عند الموظف',
+            self::QuantityAdded => 'زيادة الكمية',
+            self::QuantityReduced => 'تصحيح الكمية بالنقص',
         };
     }
 
