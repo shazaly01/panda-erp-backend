@@ -18,10 +18,18 @@ class Position extends Model
     protected $fillable = [
         'name',
         'code',
+        'level',
         'description',
         'is_active'
     ];
 
+    protected $casts = [
+        'level' => 'integer',
+    ];
 
+    public function employees(): HasMany
+    {
+        return $this->hasMany(Employee::class);
+    }
 
 }

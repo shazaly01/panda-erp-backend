@@ -21,12 +21,12 @@ use App\Modules\Accounting\Services\CostCenterRequirementService;
 use App\Modules\Accounting\Services\JournalEntryService;
 use App\Modules\Core\Services\SequenceService;
 use App\Modules\HR\Enums\DisbursementMode;
-use App\Modules\HR\Enums\EmployeeStatus;
 use App\Modules\HR\Enums\PaymentMethod;
 use App\Modules\HR\Enums\PayrollRunType;
 use App\Modules\HR\Enums\SalaryRuleCategory;
 use App\Modules\HR\Models\Department;
 use App\Modules\HR\Models\Employee;
+use App\Modules\HR\Models\EmployeeAction;
 use App\Modules\HR\Models\Loan;
 use App\Modules\HR\Models\LoanInstallment;
 use App\Modules\HR\Models\PayPeriod;
@@ -188,6 +188,7 @@ class PayrollPostingService
 
             $startDate = $lockedPeriod->start_date->format('Y-m-d');
             $endDate = $lockedPeriod->end_date->format('Y-m-d');
+            $laterTransfers = EmployeeAction::departmentsBeforeLaterMoves($employeeIds, $endDate);
 
             // التحميل المسبق لبيانات الجدولة والاستثناءات لتسريع المعالجة الجماعية
             $this->scheduleResolutionService->preloadForPeriod($employeeIds, $startDate, $endDate);
@@ -225,20 +226,17 @@ class PayrollPostingService
 
             foreach ($employees as $employee) {
                 // التحقق من أهلية الموظف ومطابقة عقده لمجموعة دفع الفترة
-                if (in_array($employee->status?->value ?? $employee->status, [
-                    EmployeeStatus::Dismissed->value,
-                    EmployeeStatus::EndOfService->value,
-                ], true)) {
-                    throw new Exception("لا يمكن ترحيل راتب الموظف ({$employee->full_name}) لأن حالته الوظيفية منتهية أو مفصول.");
-                }
-
-                $contract = $employee->contractForPeriod($lockedPeriod);
+                $contract = $employee->payableContractFor($lockedPeriod);
                 if (!$contract) {
-                    throw new Exception("الموظف ({$employee->full_name}) لا يملك عقداً نشطاً متوافقاً مع مجموعة دفع وتواريخ الفترة ({$lockedPeriod->name}).");
+                    throw new Exception($employee->status?->hasLeft()
+                        ? "لا يمكن ترحيل راتب الموظف ({$employee->full_name}) لأن حالته الوظيفية منتهية أو مفصول ولم يعمل في هذه الفترة."
+                        : "الموظف ({$employee->full_name}) لا يملك عقداً نشطاً متوافقاً مع مجموعة دفع وتواريخ الفترة ({$lockedPeriod->name}).");
                 }
 
-                $costCenterId = $employee->department_id !== null
-                    ? ($departmentCostCenters[(int) $employee->department_id] ?? null)
+                // تكلفة الراتب على القسم الذي كان فيه الموظف آخر الفترة، ولو نُقل بعدها
+                $departmentId = $laterTransfers[$employee->id] ?? $employee->department_id;
+                $costCenterId = $departmentId !== null
+                    ? ($departmentCostCenters[(int) $departmentId] ?? null)
                     : null;
 
                 // احتساب قسيمة راتب الموظف

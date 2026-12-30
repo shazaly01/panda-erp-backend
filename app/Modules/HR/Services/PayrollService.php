@@ -6,7 +6,6 @@ namespace App\Modules\HR\Services;
 
 use App\Modules\HR\Enums\DeductionStage;
 use App\Modules\HR\Enums\DisbursementMode;
-use App\Modules\HR\Enums\EmployeeStatus;
 use App\Modules\HR\Enums\PaymentMethod;
 use App\Modules\HR\Enums\PayrollRunType;
 use App\Modules\HR\Enums\SalaryRuleCategory;
@@ -54,8 +53,14 @@ class PayrollService
         string $endDate,
         ?Collection $preloadedAttendanceLogs = null,
         bool $isOvertimeOnly = false,
-        ?int $editingBatchId = null
+        ?int $editingBatchId = null,
+        ?string $workStart = null,
+        ?string $workEnd = null
     ): array {
+        // أيام العمل في الفترة: من بداية العقد إلى نهايته. الإجازات خارجها لا تُخصم، والمبالغ المستحقة تبقى حتى نهاية الفترة
+        $workStart ??= $startDate;
+        $workEnd ??= $endDate;
+
         $routing = [
             'amounts'  => [],
             'rules'    => [],
@@ -179,15 +184,15 @@ class PayrollService
         $inputs['_ROUTING'] = $routing;
 
         // 3. احتساب أيام الإجازات غير المدفوعة المعتمدة (is_paid = false) بتقاطعها الدقيق مع الفترة المالية
-        $periodStartCarbon = Carbon::parse($startDate)->startOfDay();
-        $periodEndCarbon = Carbon::parse($endDate)->startOfDay();
+        $periodStartCarbon = Carbon::parse($workStart)->startOfDay();
+        $periodEndCarbon = Carbon::parse($workEnd)->startOfDay();
         $unpaidLeaveDays = 0.0;
         $unpaidLeaveRanges = [];
 
         $unpaidLeaves = LeaveRequest::where('employee_id', $employee->id)
             ->where('status', 'approved')
-            ->where('start_date', '<=', $endDate)
-            ->where('end_date', '>=', $startDate)
+            ->where('start_date', '<=', $workEnd)
+            ->where('end_date', '>=', $workStart)
             ->whereHas('leaveType', function ($q): void {
                 $q->where('is_paid', false);
             })
@@ -223,7 +228,7 @@ class PayrollService
 
         // 4. جلب التأخيرات والانصراف المبكر والغياب (مع استبعاد أيام الإجازة غير المدفوعة لمنع ازدواجية الخصم)
         $attendanceLogs = $preloadedAttendanceLogs ?? AttendanceLog::where('employee_id', $employee->id)
-            ->whereBetween('date', [$startDate, $endDate])
+            ->whereBetween('date', [$workStart, $workEnd])
             ->get();
 
         $absentLogs = $attendanceLogs->where('status', 'absent');
@@ -376,9 +381,23 @@ class PayrollService
         // 3. سياسة العمل السارية على العقد (سياسة العقد أو سياسة المنشأة الافتراضية من الإعدادات)
         $policy = $contract->effectiveWorkPolicy();
 
-        // 4. تحميل سجلات الحضور مرة واحدة وتمريرها لمدخلات الخصم ومحرك الساعات
+        // 4. حساب أيام الفترة وأيام سريان العقد الفعلية (لمعالجة التعيين أو الإنهاء في منتصف الشهر)
+        $periodStart = Carbon::parse($startDate)->startOfDay();
+        $periodEnd = Carbon::parse($endDate)->startOfDay();
+        $periodDays = (int) $periodStart->diffInDays($periodEnd) + 1;
+
+        $contractStart = $contract->start_date ? Carbon::parse($contract->start_date)->startOfDay() : $periodStart;
+        $contractEnd = $contract->end_date ? Carbon::parse($contract->end_date)->startOfDay() : $periodEnd;
+
+        $effectiveStart = $contractStart->gt($periodStart) ? $contractStart : $periodStart;
+        $effectiveEnd = $contractEnd->lt($periodEnd) ? $contractEnd : $periodEnd;
+        $effectiveDays = $effectiveEnd->gte($effectiveStart)
+            ? (int) $effectiveStart->diffInDays($effectiveEnd) + 1
+            : 0;
+
+        // 5. تحميل سجلات الحضور في أيام العقد مرة واحدة وتمريرها لمدخلات الخصم ومحرك الساعات
         $attendanceLogs = AttendanceLog::where('employee_id', $employee->id)
-            ->whereBetween('date', [$startDate, $endDate])
+            ->whereBetween('date', [$effectiveStart->toDateString(), $effectiveEnd->toDateString()])
             ->get();
 
         $automatedInputs = $this->gatherAutomatedInputs(
@@ -387,7 +406,9 @@ class PayrollService
             $endDate,
             $attendanceLogs,
             $isOvertimeOnly,
-            $editingBatchId
+            $editingBatchId,
+            $effectiveStart->toDateString(),
+            $effectiveEnd->toDateString()
         );
 
         // سجل توجيه المبالغ المتغيرة (الأقساط والمدخلات) إلى قواعدها، وقائمة ما سيُستهلك فعلياً في القسيمة
@@ -401,20 +422,6 @@ class PayrollService
             $policy,
             $attendanceLogs
         );
-
-        // 5. حساب أيام الفترة وأيام سريان العقد الفعلية (لمعالجة التعيين أو الإنهاء في منتصف الشهر)
-        $periodStart = Carbon::parse($startDate)->startOfDay();
-        $periodEnd = Carbon::parse($endDate)->startOfDay();
-        $periodDays = (int) $periodStart->diffInDays($periodEnd) + 1;
-
-        $contractStart = $contract->start_date ? Carbon::parse($contract->start_date)->startOfDay() : $periodStart;
-        $contractEnd = $contract->end_date ? Carbon::parse($contract->end_date)->startOfDay() : $periodEnd;
-
-        $effectiveStart = $contractStart->gt($periodStart) ? $contractStart : $periodStart;
-        $effectiveEnd = $contractEnd->lt($periodEnd) ? $contractEnd : $periodEnd;
-        $effectiveDays = $effectiveEnd->gte($effectiveStart)
-            ? (int) $effectiveStart->diffInDays($effectiveEnd) + 1
-            : 0;
 
         $absentDays = (int) ($automatedInputs['ABSENT_DAYS'] ?? 0);
         $unpaidLeaveDays = (float) ($automatedInputs['UNPAID_LEAVE_DAYS'] ?? 0.0);
@@ -923,14 +930,15 @@ class PayrollService
     }
 
     /**
-     * جلب الموظفين المؤهلين لمسير الرواتب مرتبين أبجدياً بالاسم بناءً على مجموعة دفع الفترة وتواريخ سريان العقد
+     * جلب الموظفين المؤهلين لمسير الرواتب مرتبين أبجدياً بالاسم بناءً على مجموعة دفع الفترة وتواريخ سريان العقد،
+     * ومنهم من ترك العمل أثناء الفترة أو بعدها حتى يُصرف راتب أيام عمله. عقد الفترة في العلاقة periodContract.
      */
     public function getEligibleEmployees(PayPeriod $period, PayrollRunType $runType, ?int $editingBatchId = null): Collection
     {
         $startDate = $period->start_date->format('Y-m-d');
         $endDate = $period->end_date->format('Y-m-d');
 
-        // 1. جلب الموظفين النشطين مرتبين أبجدياً بالاسم الكامل
+        // 1. جلب من لهم عقد غطى أياماً من الفترة مرتبين أبجدياً بالاسم الكامل
         $employees = Employee::query()
             ->with([
                 'department:id,name',
@@ -939,23 +947,25 @@ class PayrollService
                 'activeContract',
                 'currentContract',
             ])
-            ->whereNotIn('status', [
-                EmployeeStatus::Dismissed->value,
-                EmployeeStatus::EndOfService->value,
-            ])
             ->whereHas('contracts', function ($query) use ($period, $startDate, $endDate): void {
-                $query->where('is_active', true)
-                      ->where('pay_group_id', $period->pay_group_id)
+                $query->where('pay_group_id', $period->pay_group_id)
                       ->whereNotNull('salary_structure_id')
                       ->where('start_date', '<=', $endDate)
                       ->where(function ($q) use ($startDate): void {
-                          $q->whereNull('end_date')
+                          $q->where(fn ($open) => $open->where('is_active', true)->whereNull('end_date'))
                             ->orWhere('end_date', '>=', $startDate);
                       });
             })
             ->orderBy('full_name', 'asc')
             ->orderBy('id', 'asc')
-            ->get();
+            ->get()
+            ->filter(function (Employee $employee) use ($period): bool {
+                $contract = $employee->payableContractFor($period);
+                $employee->setRelation('periodContract', $contract);
+
+                return $contract !== null;
+            })
+            ->values();
 
         // 2. جلب أرقام الموظفين الذين تم ترحيل رواتبهم في مسيرات أخرى لنفس الفترة ونوع المسير
         $processedEmployeeIds = Payslip::whereHas('batch', function ($query) use ($period, $runType, $editingBatchId): void {

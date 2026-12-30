@@ -21,6 +21,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Collection;
 
 class Employee extends Model
 {
@@ -83,9 +84,62 @@ class Employee extends Model
     // --- دوال جلب العقود السارية حسب الفترة أو التاريخ ---
 
     /**
-     * جلب العقد الساري والمتوافق مع الفترة المالية المحددة (يدعم التحميل المسبق لمنع N+1)
+     * جلب العقد المتوافق مع الفترة المالية المحددة (يدعم التحميل المسبق لمنع N+1):
+     * العقد النشط أولاً، وإلا العقد المغلق الذي عمل به الموظف أياماً من الفترة قبل خروجه أو قبل عقده الجديد
      */
     public function contractForPeriod(PayPeriod $period): ?Contract
+    {
+        return $this->activeContractForPeriod($period)
+            ?? $this->closedContracts($period->start_date->toDateString(), $period->end_date->toDateString())
+                ->first(fn (Contract $contract): bool => $contract->salary_structure_id !== null
+                    && (! $period->pay_group_id || (int) $contract->pay_group_id === (int) $period->pay_group_id));
+    }
+
+    /**
+     * العقد الذي يُصرف به راتب الفترة: من ترك العمل لا راتب له إلا عن أيام عقده المغلق قبل خروجه
+     */
+    public function payableContractFor(PayPeriod $period): ?Contract
+    {
+        $contract = $this->contractForPeriod($period);
+
+        return $contract?->is_active && $this->status?->hasLeft() ? null : $contract;
+    }
+
+    /**
+     * العقود المغلقة التي غطت أياماً من المدة، الأحدث أولاً. إذا بدأ عقد أحدث قبل نهاية العقد المغلق
+     * فأيام التداخل للعقد الأحدث، حتى لا يُدفع اليوم مرتين.
+     *
+     * @return Collection<int, Contract>
+     */
+    protected function closedContracts(string $startDate, string $endDate): Collection
+    {
+        $contracts = $this->relationLoaded('contracts') ? $this->contracts : $this->contracts()->get();
+
+        return $contracts
+            ->filter(fn (Contract $contract): bool => ! $contract->is_active && $contract->start_date !== null && $contract->end_date !== null)
+            ->map(function (Contract $contract) use ($contracts): Contract {
+                $replacedOn = $contracts
+                    ->filter(fn (Contract $other): bool => $other->id > $contract->id && $other->start_date !== null)
+                    ->min('start_date');
+
+                if ($replacedOn === null || $replacedOn->gt($contract->end_date)) {
+                    return $contract;
+                }
+
+                // نسخة للحساب فقط، والعقد المحفوظ لا يتغير
+                $clipped = clone $contract;
+                $clipped->end_date = $replacedOn->copy()->subDay();
+
+                return $clipped;
+            })
+            ->filter(fn (Contract $contract): bool => $contract->end_date->gte($contract->start_date)
+                && $contract->start_date->toDateString() <= $endDate
+                && $contract->end_date->toDateString() >= $startDate)
+            ->sortByDesc(fn (Contract $contract): string => $contract->start_date->toDateString())
+            ->values();
+    }
+
+    protected function activeContractForPeriod(PayPeriod $period): ?Contract
     {
         $startDate = $period->start_date->toDateString();
         $endDate = $period->end_date->toDateString();
@@ -132,12 +186,18 @@ class Employee extends Model
     }
 
     /**
-     * جلب العقد الساري في تاريخ محدد (يدعم التحميل المسبق لمنع N+1)
+     * جلب عقد الموظف في تاريخ محدد (يدعم التحميل المسبق لمنع N+1): النشط أولاً، وإلا المغلق الذي غطى ذلك اليوم
      */
     public function contractForDate(Carbon|string $date): ?Contract
     {
         $dateString = $date instanceof Carbon ? $date->toDateString() : Carbon::parse($date)->toDateString();
 
+        return $this->activeContractForDate($dateString)
+            ?? $this->closedContracts($dateString, $dateString)->first();
+    }
+
+    protected function activeContractForDate(string $dateString): ?Contract
+    {
         if ($this->relationLoaded('contracts')) {
             return $this->contracts
                 ->filter(function (Contract $contract) use ($dateString): bool {
@@ -220,6 +280,14 @@ class Employee extends Model
     public function contracts(): HasMany
     {
         return $this->hasMany(Contract::class);
+    }
+
+    /**
+     * القرارات الوظيفية: النقل والترقية وإنهاء الخدمة والعودة إليها
+     */
+    public function actions(): HasMany
+    {
+        return $this->hasMany(EmployeeAction::class);
     }
 
     public function bankAccounts(): HasMany

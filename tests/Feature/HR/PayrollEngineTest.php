@@ -29,6 +29,7 @@ use App\Modules\HR\Models\AttendanceLog;
 use App\Modules\HR\Models\Contract;
 use App\Modules\HR\Models\Department;
 use App\Modules\HR\Models\Employee;
+use App\Modules\HR\Models\Loan;
 use App\Modules\HR\Models\PayGroup;
 use App\Modules\HR\Models\PayPeriod;
 use App\Modules\HR\Models\PayrollInput;
@@ -37,6 +38,7 @@ use App\Modules\HR\Models\SalaryStructure;
 use App\Modules\HR\Models\ViolationEscalationRule;
 use App\Modules\HR\Models\ViolationType;
 use App\Modules\HR\Services\DisciplinaryEngineService;
+use App\Modules\HR\Services\EmployeeActionService;
 use App\Modules\HR\Services\PayrollPostingService;
 use App\Modules\HR\Services\PayrollService;
 use Exception;
@@ -478,6 +480,62 @@ class PayrollEngineTest extends ApiTestCase
         $this->assertEquals(0.0, (float) $preview['raw_inputs']['UNPAID_LEAVE_DAYS']);
         $this->assertEquals(1000.0, (float) $preview['raw_inputs']['DAILY_WAGE']);
         $this->assertEquals(34250.00, $preview['totals']['net_salary']);
+    }
+
+    #[Test]
+    public function it_pays_a_leaver_his_worked_days_with_his_gratuity_and_remaining_loan_then_nothing(): void
+    {
+        $this->travelTo("{$this->year}-04-16 10:00:00");
+        $april = $this->createPayPeriod(4);
+        $may = $this->createPayPeriod(5);
+        $employee = $this->createEmployeeOnStandardStructure('موظف مستقيل');
+
+        $loan = Loan::create([
+            'employee_id' => $employee->id, 'amount' => 2000, 'deduction_start_date' => "{$this->year}-04-01",
+            'installments_count' => 2, 'status' => 'paid_to_employee',
+        ]);
+        foreach ([4, 5] as $month) {
+            $loan->installments()->create(['amount' => 1000, 'due_month' => sprintf('%d-%02d-01', $this->year, $month), 'status' => 'pending']);
+        }
+
+        // آخر يوم عمل 15 أبريل: نصف الشهر
+        $action = app(EmployeeActionService::class)->submit($employee, [
+            'type' => 'termination', 'effective_date' => "{$this->year}-04-15", 'exit_reason' => 'resignation',
+            'gratuity_amount' => 5000, 'deducts_loans' => true,
+        ], $this->adminUser, true);
+        $this->assertSame('executed', $action->status->value);
+
+        $eligible = $this->payrollService->getEligibleEmployees($april, PayrollRunType::Regular);
+        $this->assertTrue($eligible->contains('id', $employee->id));
+
+        $preview = $this->payrollService->previewPayslip($employee->fresh(), $april, PayrollRunType::Regular);
+        $this->assertEquals(15000.00, $this->lineAmount($preview, 'BASIC'));
+        $this->assertEquals(5000.00, $this->lineAmount($preview, 'END_OF_SERVICE'));
+        $this->assertEquals(2000.00, $this->lineAmount($preview, 'LOAN'));
+
+        $this->assertFalse($this->payrollService->getEligibleEmployees($may, PayrollRunType::Regular)->contains('id', $employee->id));
+    }
+
+    #[Test]
+    public function it_pays_each_period_with_its_own_salary_after_a_raise(): void
+    {
+        $this->travelTo("{$this->year}-04-10 10:00:00");
+        $april = $this->createPayPeriod(4);
+        $may = $this->createPayPeriod(5);
+        $employee = $this->createEmployeeOnStandardStructure('موظف مترقٍ');
+
+        app(EmployeeActionService::class)->submit($employee, [
+            'type' => 'promotion', 'effective_date' => "{$this->year}-05-01", 'to_salary' => 40000,
+        ], $this->adminUser, true);
+        $this->travelTo("{$this->year}-05-01 01:00:00");
+        $this->assertSame(['executed' => 1, 'blocked' => 0], app(EmployeeActionService::class)->executeDue());
+
+        $basic = fn (PayPeriod $period): ?float => $this->lineAmount(
+            $this->payrollService->previewPayslip($employee->fresh(), $period, PayrollRunType::Regular),
+            'BASIC'
+        );
+        $this->assertEquals(30000.00, $basic($april));
+        $this->assertEquals(40000.00, $basic($may));
     }
 
     #[Test]

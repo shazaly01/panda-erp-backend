@@ -41,6 +41,14 @@ class HRPermissionsSeeder extends Seeder
                     'convert' => 'تثبيت متدرب كموظف دائم',
                 ],
             ],
+            'employee_actions' => [
+                'title' => 'الإجراءات الوظيفية (نقل، ترقية، إنهاء خدمة)',
+                'actions' => [
+                    'view' => 'عرض',
+                    'create' => 'تسجيل قرار',
+                    'approve' => 'اعتماد القرارات وإلغاؤها',
+                ],
+            ],
             'internship_applications' => [
                 'title' => 'إدارة برنامج وطلبات التدريب والتوظيف',
                 'actions' => [

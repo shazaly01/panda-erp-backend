@@ -16,6 +16,7 @@ class StorePositionRequest extends FormRequest
         return [
             'name' => ['required', 'string', 'max:150'],
             'code' => ['nullable', 'string', 'max:50', 'unique:positions,code'],
+            'level' => ['nullable', 'integer', 'min:1', 'max:100'],
             'description' => ['nullable', 'string'],
             'is_active' => ['boolean'],
         ];

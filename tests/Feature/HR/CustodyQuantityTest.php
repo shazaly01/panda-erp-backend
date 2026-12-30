@@ -224,9 +224,12 @@ class CustodyQuantityTest extends ApiTestCase
             $ids[$outcome] = $this->custody($outcome, 2, ['employee_id' => $employee->id])['id'];
         }
 
-        // لا تنتهي خدمته والعهد عنده
-        $this->putJson("/api/hr/employees/{$employee->id}", $this->endOfService($employee))
-            ->assertStatus(422)->assertJsonPath('active_custodies_count', 10);
+        // لا تنتهي خدمته والعهد عنده: القرار معتمد وينتظر استلامها
+        $exit = $this->postJson("/api/hr/employees/{$employee->id}/actions", [
+            'type' => 'termination', 'exit_reason' => 'resignation', 'effective_date' => today()->subDay()->toDateString(), 'approve' => true,
+        ])->assertCreated()->assertJsonPath('data.status', 'approved')->json('data');
+        $this->assertStringContainsString('10', $exit['execution_error']);
+        $this->assertSame(EmployeeStatus::InService, $employee->fresh()->status);
 
         $lines = collect($ids)->map(fn (int $id, string $outcome): array => [
             'holding_id' => CustodyHolding::where('custody_id', $id)->value('id'), 'quantity' => 2, 'outcome' => $outcome,
@@ -239,7 +242,8 @@ class CustodyQuantityTest extends ApiTestCase
         }
         $this->assertDatabaseHas('hr_custody_logs', ['custody_id' => $ids['consumed'], 'action' => 'consumed', 'quantity' => 2, 'from_employee_id' => $employee->id]);
 
-        $this->putJson("/api/hr/employees/{$employee->id}", $this->endOfService($employee))->assertOk();
+        $this->postJson("/api/hr/employee-actions/{$exit['id']}/execute")->assertOk()->assertJsonPath('data.status', 'executed');
+        $this->assertSame(EmployeeStatus::EndOfService, $employee->fresh()->status);
     }
 
     public function test_one_item_is_delivered_to_several_employees_together_or_not_at_all(): void
@@ -492,16 +496,6 @@ class CustodyQuantityTest extends ApiTestCase
             'employment_type' => EmploymentType::FullTime,
             'payment_method' => PaymentMethod::Bank,
         ]);
-    }
-
-    protected function endOfService(Employee $employee): array
-    {
-        return [
-            'full_name' => $employee->full_name,
-            'join_date' => '2025-01-01',
-            'employment_type' => EmploymentType::FullTime->value,
-            'status' => EmployeeStatus::EndOfService->value,
-        ];
     }
 
     protected function issue(float $quantity): PurchaseIssue

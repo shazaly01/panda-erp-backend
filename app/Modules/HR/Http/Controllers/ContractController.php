@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace App\Modules\HR\Http\Controllers;
 
 use App\Http\Controllers\Controller;
+use App\Modules\HR\Enums\EmployeeStatus;
 use App\Modules\HR\Models\Contract;
 use App\Modules\HR\Models\Employee;
 use App\Modules\HR\Http\Resources\ContractResource;
 use App\Modules\HR\Http\Resources\EmployeeResource;
 use App\Modules\HR\Http\Requests\Contract\StoreContractRequest;
 use App\Modules\HR\Http\Requests\Contract\UpdateContractRequest;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
@@ -64,7 +66,8 @@ class ContractController extends Controller
     {
         $this->authorize('create', Contract::class);
 
-        $query = Employee::query();
+        // من ترك العمل يُعاد للخدمة أولاً بقرار وظيفي
+        $query = Employee::query()->whereNotIn('status', EmployeeStatus::LEFT);
 
         // إذا كان المطلوب فقط من ليس لديهم أي عقد نهائياً
         if ($request->boolean('without_any_contract')) {
@@ -101,9 +104,20 @@ class ContractController extends Controller
         }
 
         $contract = DB::transaction(function () use ($contractData, $customRules): Contract {
+            $lastDay = Carbon::parse($contractData['start_date'])->subDay();
+
             Contract::where('employee_id', $contractData['employee_id'])
                 ->where('is_active', true)
-                ->update(['is_active' => false, 'end_date' => now()]);
+                ->get()
+                ->each(function (Contract $previous) use ($lastDay): void {
+                    // العقد السابق ينتهي قبل الجديد بيوم، فلا تضيع أيام بينهما من الراتب. ومن انتهى قبله يبقى على تاريخه
+                    $endsOn = $previous->end_date !== null && $previous->end_date->lt($lastDay) ? $previous->end_date : $lastDay;
+
+                    $previous->update([
+                        'is_active' => false,
+                        'end_date'  => $endsOn->gte($previous->start_date) ? $endsOn : now(),
+                    ]);
+                });
 
             $created = Contract::create(array_merge($contractData, ['is_active' => true]));
             $this->syncCustomSalaryRules($created, $customRules);

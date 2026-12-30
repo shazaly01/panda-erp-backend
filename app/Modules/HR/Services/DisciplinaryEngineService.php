@@ -21,7 +21,8 @@ use Illuminate\Support\Facades\DB;
 class DisciplinaryEngineService
 {
     public function __construct(
-        protected SequenceService $sequenceService
+        protected SequenceService $sequenceService,
+        protected EmployeeActionService $employeeActionService
     ) {}
 
     /**
@@ -263,24 +264,9 @@ class DisciplinaryEngineService
                 $this->applySuspensionToAttendance($lockedAction);
             }
 
-            // 3. إذا كان الإجراء المعتمد هو إنهاء الخدمة: تحديث حالة الموظف وإغلاق عقده النشط
+            // 3. إذا كان الإجراء المعتمد هو إنهاء الخدمة: قرار وظيفي منفذ يغيّر الحالة ويغلق العقد ويظهر في مسيرة الموظف
             if ($lockedAction->action_type === ViolationEscalationRule::ACTION_TERMINATION) {
-                $employee = Employee::withInterns()->find($lockedAction->employee_id);
-                if ($employee) {
-                    $employee->update([
-                        'status' => EmployeeStatus::Dismissed->value,
-                    ]);
-
-                    $activeContract = $employee->contractForDate($lockedAction->violation_date)
-                        ?? $employee->activeContract;
-
-                    if ($activeContract) {
-                        $activeContract->update([
-                            'end_date'  => $lockedAction->violation_date->toDateString(),
-                            'is_active' => false,
-                        ]);
-                    }
-                }
+                $this->employeeActionService->dismiss($lockedAction, $resolvedApproverId);
             }
 
             return $lockedAction->fresh(['employee', 'violationType', 'escalationRule', 'payrollInput', 'approver']);
@@ -324,10 +310,12 @@ class DisciplinaryEngineService
                     ->delete();
             }
 
-            // إذا كان الجزاء المعتمد سابقاً هو إنهاء خدمة، إعادة حالة الموظف إلى في الخدمة
+            // إذا كان الجزاء المعتمد سابقاً هو إنهاء خدمة، إعادة الموظف وعقده كما كانا.
+            // الفصل الأقدم من القرارات الوظيفية ليس له قرار مسجل، فتعود الحالة وحدها.
             if (
                 $lockedAction->status === EmployeeDisciplinaryAction::STATUS_APPROVED
                 && $lockedAction->action_type === ViolationEscalationRule::ACTION_TERMINATION
+                && ! $this->employeeActionService->undoDismissal($lockedAction, $cancellerId ?? Auth::id(), $cancellationReason)
             ) {
                 $employee = Employee::withInterns()->find($lockedAction->employee_id);
                 if ($employee && ($employee->status?->value ?? $employee->status) === EmployeeStatus::Dismissed->value) {

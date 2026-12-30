@@ -5,6 +5,7 @@ use Illuminate\Support\Facades\Route;
 // --- استيراد المتحكمات (Controllers) ---
 use App\Modules\HR\Http\Controllers\DepartmentController;
 use App\Modules\HR\Http\Controllers\PositionController;
+use App\Modules\HR\Http\Controllers\EmployeeActionController;
 use App\Modules\HR\Http\Controllers\EmployeeController;
 use App\Modules\HR\Http\Controllers\ContractController;
 use App\Modules\HR\Http\Controllers\SalaryRuleController;
@@ -88,6 +89,17 @@ Route::middleware('auth:sanctum')
     Route::get('employees/{id}/financial-statement', [EmployeeController::class, 'getFinancialStatement']);
 
     Route::apiResource('employees', EmployeeController::class);
+
+    // الإجراءات الوظيفية: النقل والترقية وإنهاء الخدمة والعودة إليها
+    Route::get('employees/{employee}/actions', [EmployeeActionController::class, 'history']);
+    Route::post('employees/{employee}/actions', [EmployeeActionController::class, 'store']);
+    Route::get('employees/{employee}/actions/context', [EmployeeActionController::class, 'context']);
+    Route::get('employee-actions', [EmployeeActionController::class, 'index']);
+    Route::get('employee-actions/{employeeAction}', [EmployeeActionController::class, 'show']);
+    Route::post('employee-actions/{employeeAction}/approve', [EmployeeActionController::class, 'approve']);
+    Route::post('employee-actions/{employeeAction}/reject', [EmployeeActionController::class, 'reject']);
+    Route::post('employee-actions/{employeeAction}/execute', [EmployeeActionController::class, 'execute']);
+    Route::post('employee-actions/{employeeAction}/cancel', [EmployeeActionController::class, 'cancel']);
 
     // -------------------------------------------
     // إدارة المتدربين وطلبات التوظيف والتحويلات (Internship & Recruitment Management)

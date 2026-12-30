@@ -22,6 +22,9 @@ Artisan::command('inspire', function () {
 // يعمل يومياً الساعة 11:30 مساءً بتوقيت السيرفر
 Schedule::command('hr:record-auto-attendance')->dailyAt('23:30');
 
+// تنفيذ القرارات الوظيفية التي حان موعدها. المتعثر (كعهدة لم تُستلم) يُعاد حتى يزول المانع
+Schedule::command('hr:execute-employee-actions')->everyThirtyMinutes()->withoutOverlapping(10);
+
 // جدولة أمر النسخ الاحتياطي التلقائي مع توزيع حتمي للدقيقة حسب اسم قاعدة البيانات لمنع تصادم موارد السيرفر
 if (config('erp_backup.schedule.enabled', true)) {
     $dbConnection = (string) config('database.default', 'mysql');

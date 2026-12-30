@@ -10,6 +10,7 @@ enum DepartmentType: string
     case Department = 'department';         // قسم
     case Section = 'section';               // شعبة / وحدة
     case Branch = 'branch';                 // فرع
+    case Activity = 'activity';             // نشاط
 
     public function label(): string
     {
@@ -18,6 +19,7 @@ enum DepartmentType: string
             self::Department => 'قسم',
             self::Section => 'شعبة/وحدة',
             self::Branch => 'فرع',
+            self::Activity => 'نشاط',
         };
     }
 }

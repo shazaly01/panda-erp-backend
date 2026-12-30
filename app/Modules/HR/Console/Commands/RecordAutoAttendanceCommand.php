@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Modules\HR\Console\Commands;
 
 use Illuminate\Console\Command;
+use App\Modules\HR\Enums\EmployeeActionStatus;
+use App\Modules\HR\Enums\EmployeeActionType;
 use App\Modules\HR\Models\Employee;
 use App\Modules\HR\Services\AttendanceService;
 use App\Modules\HR\Services\ScheduleResolutionService;
@@ -58,7 +60,14 @@ class RecordAutoAttendanceCommand extends Command
         // جلب الموظفين الذين يمتلكون عقداً نشطاً وقيمة attendance_mode فيه هي auto
         $employees = Employee::whereHas('currentContract', function ($query) {
             $query->where('attendance_mode', 'auto');
-        })->with('currentContract')->get();
+        })
+            // من اعتُمد إنهاء خدمته لا يُسجل له حضور بعد آخر يوم عمل، ولو تأخر التنفيذ لعهدة لم تُستلم
+            ->whereDoesntHave('actions', function ($query) use ($dateString) {
+                $query->where('type', EmployeeActionType::Termination)
+                    ->where('status', EmployeeActionStatus::Approved)
+                    ->where('effective_date', '<', $dateString);
+            })
+            ->with('currentContract')->get();
 
         if ($employees->isEmpty()) {
             $this->info('لا يوجد موظفون خاضعون للتسجيل التلقائي.');

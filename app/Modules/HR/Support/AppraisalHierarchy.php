@@ -20,10 +20,7 @@ final class AppraisalHierarchy
     /**
      * حالات من ترك العمل
      */
-    public const LEFT_STATUSES = [
-        EmployeeStatus::Dismissed,
-        EmployeeStatus::EndOfService,
-    ];
+    public const LEFT_STATUSES = EmployeeStatus::LEFT;
 
     /**
      * @param Collection<int, Department> $departments مفهرسة بالمعرّف مع مشرفيها

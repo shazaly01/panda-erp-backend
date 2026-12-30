@@ -6,6 +6,7 @@ namespace App\Providers;
 
 use App\Models\User;
 use App\Modules\Clinic\Console\Commands\SendPatientNotificationsCommand;
+use App\Modules\HR\Console\Commands\ExecuteEmployeeActionsCommand;
 use App\Modules\HR\Console\Commands\RecordAutoAttendanceCommand;
 use App\Modules\Kitchen\Console\Commands\InstallKitchenCommand;
 use App\Modules\Projects\Console\Commands\InstallProjectsCommand;
@@ -59,6 +60,7 @@ class ModuleServiceProvider extends ServiceProvider
         if ($this->app->runningInConsole()) {
             $this->commands([
                 RecordAutoAttendanceCommand::class,
+                ExecuteEmployeeActionsCommand::class,
                 SendPatientNotificationsCommand::class,
                 InstallShareholdingCommand::class,
                 InstallProjectsCommand::class,
@@ -153,6 +155,7 @@ class ModuleServiceProvider extends ServiceProvider
         Gate::policy(\App\Modules\HR\Models\CustodyCategory::class, \App\Modules\HR\Policies\CustodyCategoryPolicy::class);
         Gate::policy(\App\Modules\HR\Models\Custody::class, \App\Modules\HR\Policies\CustodyPolicy::class);
         Gate::policy(\App\Modules\HR\Models\MonthlyAppraisal::class, \App\Modules\HR\Policies\MonthlyAppraisalPolicy::class);
+        Gate::policy(\App\Modules\HR\Models\EmployeeAction::class, \App\Modules\HR\Policies\EmployeeActionPolicy::class);
     }
 
     /**

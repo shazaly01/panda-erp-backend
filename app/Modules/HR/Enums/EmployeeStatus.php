@@ -15,6 +15,14 @@ enum EmployeeStatus: string
     case TemporaryTransfer = 'temporary_transfer';
     case MonthlyTemporaryTransfer = 'monthly_temporary_transfer';
 
+    /** حالات من ترك العمل */
+    public const LEFT = [self::Dismissed, self::EndOfService];
+
+    public function hasLeft(): bool
+    {
+        return in_array($this, self::LEFT, true);
+    }
+
     public function label(): string
     {
         return match($this) {

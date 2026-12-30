@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace App\Modules\HR\Http\Requests\Contract;
 
+use App\Modules\HR\Models\Employee;
+use App\Modules\HR\Support\PayPeriodCalendar;
+use Carbon\Carbon;
+use Illuminate\Contracts\Validation\Validator;
 use Illuminate\Foundation\Http\FormRequest;
 
 class StoreContractRequest extends FormRequest
@@ -50,5 +54,53 @@ class StoreContractRequest extends FormRequest
             'custom_salary_rules.*.is_active'      => ['boolean'],
             'custom_salary_rules.*.notes'          => ['nullable', 'string', 'max:255'],
         ];
+    }
+
+    /**
+     * @return array<int, callable>
+     */
+    public function after(): array
+    {
+        return [
+            function (Validator $validator): void {
+                if ($validator->errors()->isNotEmpty()) {
+                    return;
+                }
+
+                $employee = Employee::query()->find($this->integer('employee_id'));
+
+                if ($employee?->status?->hasLeft()) {
+                    $validator->errors()->add('employee_id', 'الموظف خارج الخدمة. أعده للخدمة أولاً من زر «إجراء وظيفي» في ملفه.');
+
+                    return;
+                }
+
+                $this->checkPeriodStart($validator, $employee);
+            },
+        ];
+    }
+
+    /**
+     * راتب الفترة يُحسب بعقد واحد: إذا عمل الموظف أول الفترة بعقد سابق فالعقد الجديد من وسطها يُضيع تلك الأيام
+     */
+    private function checkPeriodStart(Validator $validator, ?Employee $employee): void
+    {
+        $startDate = Carbon::parse($this->input('start_date'))->toDateString();
+        $period = (new PayPeriodCalendar($this->integer('pay_group_id')))->periodContaining($startDate);
+
+        if ($employee === null || $period === null || $period->start_date->toDateString() === $startDate) {
+            return;
+        }
+
+        $previous = $employee->contractForPeriod($period);
+
+        if ($previous !== null && $previous->start_date->toDateString() < $startDate) {
+            $nextStart = $period->end_date->copy()->addDay()->toDateString();
+
+            $validator->errors()->add(
+                'start_date',
+                "للموظف عقد سابق في هذه الفترة، وراتبها يُحسب بعقد واحد. ابدأ العقد من {$period->start_date->toDateString()} أو {$nextStart}."
+            );
+        }
     }
 }

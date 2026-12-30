@@ -8,6 +8,7 @@ use App\Modules\HR\Http\Resources\PositionResource;
 use App\Modules\HR\Http\Requests\Position\StorePositionRequest;
 use App\Modules\HR\Http\Requests\Position\UpdatePositionRequest;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 
 class PositionController extends Controller
 {
@@ -16,9 +17,11 @@ class PositionController extends Controller
         $this->authorizeResource(Position::class, 'position');
     }
 
-    public function index(): JsonResponse
+    public function index(Request $request): JsonResponse
     {
-        $positions = Position::latest()->paginate(50);
+        // القوائم المنسدلة تطلب كل الوظائف، والجدول يبقى 50 في الصفحة
+        $perPage = max(1, min($request->integer('per_page', 50), 1000));
+        $positions = Position::withCount('employees')->latest()->paginate($perPage);
 
          return PositionResource::collection($positions)->response();
     }

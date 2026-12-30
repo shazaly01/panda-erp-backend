@@ -14,7 +14,8 @@ class EligiblePayrollEmployeeResource extends JsonResource
      */
     public function toArray(Request $request): array
     {
-        $contract = $this->activeContract ?? $this->currentContract;
+        // عقد الفترة نفسها: قد يختلف عن العقد الحالي بعد ترقية أو خروج
+        $contract = $this->periodContract ?? $this->activeContract ?? $this->currentContract;
 
         return [
             'id'              => $this->id,

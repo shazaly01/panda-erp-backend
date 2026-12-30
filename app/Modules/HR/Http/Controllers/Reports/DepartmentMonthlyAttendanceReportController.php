@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\HR\Http\Controllers\Reports;
 
 use App\Http\Controllers\Controller;
+use App\Modules\HR\Enums\EmployeeStatus;
 use App\Modules\HR\Enums\EmploymentType;
 use App\Modules\HR\Models\AttendanceLog;
 use App\Modules\HR\Models\Department;
@@ -106,9 +107,11 @@ class DepartmentMonthlyAttendanceReportController extends Controller
                 $q->whereNull('employment_type')
                   ->orWhere('employment_type', '!=', EmploymentType::Intern->value);
             })
-            ->where(function ($q) {
+            // من ترك العمل يظهر في المدة التي حضر فيها فقط
+            ->where(function ($q) use ($startDate, $endDate) {
                 $q->whereNull('status')
-                  ->orWhereNotIn('status', ['terminated', 'resigned', 'archived']);
+                  ->orWhereNotIn('status', EmployeeStatus::LEFT)
+                  ->orWhereHas('attendanceLogs', fn ($logs) => $logs->whereBetween('date', [$startDate, $endDate]));
             })
             ->with(['department', 'position'])
             ->orderBy('full_name', 'asc')

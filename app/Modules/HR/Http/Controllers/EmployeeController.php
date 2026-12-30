@@ -3,12 +3,14 @@
 namespace App\Modules\HR\Http\Controllers;
 
 use App\Http\Controllers\Controller;
+use App\Modules\HR\Enums\EmployeeStatus;
 use App\Modules\HR\Models\Employee;
 use App\Modules\HR\Http\Resources\EmployeeResource;
 use App\Modules\HR\Http\Requests\Employee\StoreEmployeeRequest;
 use App\Modules\HR\Http\Requests\Employee\UpdateEmployeeRequest;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 use App\Modules\Core\Services\SequenceService;
 
 class EmployeeController extends Controller
@@ -99,29 +101,7 @@ class EmployeeController extends Controller
     {
         $validated = $request->validated();
 
-        // التحقق من إخلاء طرف العهد العينية قبل إنهاء الخدمة أو الفصل
-        $exitStatuses = [
-            \App\Modules\HR\Enums\EmployeeStatus::EndOfService->value,
-            \App\Modules\HR\Enums\EmployeeStatus::Dismissed->value,
-        ];
-
-        $newStatus = $validated['status'] ?? null;
-        if (
-            $newStatus !== null
-            && in_array($newStatus, $exitStatuses, true)
-            && ! $request->boolean('force_without_clearance')
-        ) {
-            $activeCustodies = \App\Modules\HR\Models\Custody::assignedTo((int) $employee->id)->get(['id', 'code', 'item_name', 'estimated_value']);
-            if ($activeCustodies->isNotEmpty()) {
-                $heldPieces = (int) \App\Modules\HR\Models\CustodyHolding::heldBy((int) $employee->id)->sum('quantity');
-
-                return response()->json([
-                    'message' => "لا يمكن تغيير حالة الموظف قبل إخلاء طرفه؛ لديه عدد ({$heldPieces}) قطعة عهدة غير مُرجعة. استلمها من شاشة العهد، تبويب «عهد موظف».",
-                    'active_custodies_count' => $heldPieces,
-                    'active_custodies' => $activeCustodies,
-                ], 422);
-            }
-        }
+        $this->ensureNoCareerChange($employee, $validated);
 
         $employee->update($validated);
 
@@ -129,6 +109,37 @@ class EmployeeController extends Controller
             'message' => 'تم تحديث بيانات الموظف بنجاح',
             'data' => new EmployeeResource($employee->load(['department', 'position'])),
         ]);
+    }
+
+    /**
+     * نقل الموظف وتغيير وظيفته وخروجه قرارات لها تاريخ وأثر على الراتب، فلا تُغيّر من نموذج البيانات.
+     * القسم أو الوظيفة الفارغان يُكملان من النموذج.
+     *
+     * @param array<string, mixed> $validated
+     */
+    private function ensureNoCareerChange(Employee $employee, array $validated): void
+    {
+        $errors = [];
+
+        foreach (['department_id' => 'القسم', 'position_id' => 'الوظيفة'] as $field => $label) {
+            if (
+                $employee->{$field} !== null
+                && array_key_exists($field, $validated)
+                && (int) $validated[$field] !== (int) $employee->{$field}
+            ) {
+                $errors[$field] = ["يتغير {$label} بقرار نقل أو ترقية من زر «إجراء وظيفي» في ملف الموظف."];
+            }
+        }
+
+        $status = EmployeeStatus::from($validated['status']);
+
+        if ($status !== $employee->status && ($status->hasLeft() || $employee->status?->hasLeft())) {
+            $errors['status'] = ['إنهاء الخدمة والعودة إليها من زر «إجراء وظيفي» في ملف الموظف.'];
+        }
+
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
     }
 
     public function destroy(Employee $employee): JsonResponse

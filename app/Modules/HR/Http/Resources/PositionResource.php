@@ -13,6 +13,7 @@ class PositionResource extends JsonResource
             'id' => $this->id,
             'name' => $this->name,
             'code' => $this->code,
+            'level' => $this->level,
             'description' => $this->description,
             'is_active' => $this->is_active,
             'employees_count' => $this->whenCounted('employees'),
