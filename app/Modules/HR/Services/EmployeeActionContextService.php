@@ -9,7 +9,6 @@ use App\Modules\HR\Models\Contract;
 use App\Modules\HR\Models\CustodyHolding;
 use App\Modules\HR\Models\Employee;
 use App\Modules\HR\Models\EmployeeAction;
-use App\Modules\HR\Models\LeaveBalance;
 use App\Modules\HR\Models\LoanInstallment;
 use App\Modules\HR\Models\Payslip;
 use App\Modules\HR\Support\PayPeriodCalendar;
@@ -19,6 +18,8 @@ use App\Modules\HR\Support\PayPeriodCalendar;
  */
 class EmployeeActionContextService
 {
+    public function __construct(private readonly LeaveBalanceService $leaveBalances) {}
+
     /**
      * @return array<string, mixed>
      */
@@ -84,16 +85,13 @@ class EmployeeActionContextService
                 ->where('employee_id', $employee->id)
                 ->whereHas('batch', fn ($batch) => $batch->where('status', 'posted'))
                 ->sum('remaining_amount'), 2) : null,
-            'leaves' => LeaveBalance::query()
-                ->with('leaveType')
-                ->where('employee_id', $employee->id)
-                ->where('year', today()->year)
-                ->where('balance', '>', 0)
-                ->get()
-                ->map(fn (LeaveBalance $balance): array => [
-                    'name' => $balance->leaveType?->name,
-                    'days' => (float) $balance->balance,
-                ]),
+            'leaves' => $this->leaveBalances->forEmployee($employee->id, today()->year)
+                ->where('remaining', '>', 0)
+                ->map(fn (array $balance): array => [
+                    'name' => $balance['name'],
+                    'days' => $balance['remaining'],
+                ])
+                ->values(),
         ];
     }
 }

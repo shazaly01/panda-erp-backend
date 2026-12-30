@@ -84,7 +84,7 @@ class AttendanceLogController extends Controller
             });
         }
 
-        if (!$user->can('hr.attendance.manage') && $user->employee_id) {
+        if ($user->cannot('viewAll', AttendanceLog::class)) {
             $query->where('employee_id', $user->employee_id);
         }
 

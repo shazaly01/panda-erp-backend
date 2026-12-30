@@ -27,7 +27,7 @@ enum EmployeeStatus: string
     {
         return match($this) {
             self::InService => 'في الخدمة',
-            self::Leave => 'إجاره',
+            self::Leave => 'إجازة',
             self::Dismissed => 'مفصول',
             self::EndOfService => 'انتهاء خدمة',
             self::TemporarilyDismissed => 'مفصول مؤقتا',

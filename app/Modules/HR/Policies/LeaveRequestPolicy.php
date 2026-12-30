@@ -23,12 +23,20 @@ class LeaveRequestPolicy
     }
 
     /**
+     * هل يرى إجازات كل الموظفين؟ غيره يرى ما يخصه وحده
+     */
+    public function viewAll(User $user): bool
+    {
+        return $user->hasPermissionTo('hr.leaves.view') || $user->hasPermissionTo('hr.leaves.manage');
+    }
+
+    /**
      * هل يمكن للمستخدم عرض قائمة الإجازات؟
      * نعم، إذا كان موظف HR أو إذا كان يريد عرض قائمة إجازاته الشخصية
      */
     public function viewAny(User $user): bool
     {
-        return $user->hasPermissionTo('hr.leaves.view') || $user->hasPermissionTo('hr.leaves.request');
+        return $this->viewAll($user) || $user->hasPermissionTo('hr.leaves.request');
     }
 
     /**
@@ -37,7 +45,7 @@ class LeaveRequestPolicy
     public function view(User $user, LeaveRequest $leaveRequest): bool
     {
         // يمكنه المشاهدة إذا كان موظف HR، أو إذا كان هذا الطلب يخصه هو شخصياً
-        return $user->hasPermissionTo('hr.leaves.view') || $user->employee_id === $leaveRequest->employee_id;
+        return $this->viewAll($user) || $user->employee_id === $leaveRequest->employee_id;
     }
 
     /**
@@ -53,13 +61,9 @@ class LeaveRequestPolicy
      */
     public function update(User $user, LeaveRequest $leaveRequest): bool
     {
-        // 1. موظف الـ HR الذي يملك صلاحية الإدارة يمكنه التعديل
-        if ($user->hasPermissionTo('hr.leaves.manage')) {
-            return true;
-        }
-
-        // 2. الموظف العادي يمكنه التعديل فقط إذا كان الطلب يخصه، وحالته ما زالت "معلق" (Pending)
-        return $user->employee_id === $leaveRequest->employee_id && $leaveRequest->status === 'pending';
+        // المعلّق فقط: يعدّله صاحبه أو من يدير الإجازات
+        return $leaveRequest->status === 'pending'
+            && ($user->hasPermissionTo('hr.leaves.manage') || $user->employee_id === $leaveRequest->employee_id);
     }
 
     /**

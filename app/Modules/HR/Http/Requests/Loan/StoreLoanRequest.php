@@ -16,7 +16,8 @@ class StoreLoanRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'employee_id' => ['required', 'exists:employees,id'],
+            // يرسله من يدير السلف عند الإدخال نيابة عن موظف، وبدونه الطلب لصاحب الحساب
+            'employee_id' => ['nullable', 'integer', 'exists:employees,id'],
 
             // يجب أن يكون المبلغ رقماً (numeric) لدعم الكسور (decimal)، وأكبر من صفر
             'amount' => ['required', 'numeric', 'min:1'],

@@ -41,6 +41,9 @@ use App\Modules\HR\Http\Controllers\VisitorController;
 use App\Modules\HR\Http\Controllers\PublicInternshipController;
 use App\Modules\HR\Http\Controllers\InternshipDashboardController;
 use App\Modules\HR\Http\Controllers\HRDashboardController;
+use App\Modules\HR\Http\Controllers\LeaveBalanceController;
+use App\Modules\HR\Http\Controllers\LeaveTypeController;
+use App\Modules\HR\Http\Controllers\MyRequestsController;
 
 /*
 |--------------------------------------------------------------------------
@@ -147,7 +150,15 @@ Route::middleware('auth:sanctum')
     // ===========================================
 
     // الإجازات
+    Route::get('my-requests', MyRequestsController::class);
+    Route::apiResource('leave-types', LeaveTypeController::class)->parameters(['leave-types' => 'leave_type']);
+    Route::get('leave-balances', [LeaveBalanceController::class, 'index']);
+    Route::put('leave-balances', [LeaveBalanceController::class, 'update']);
+    Route::get('leave-requests/{leave_request}/review', [LeaveRequestController::class, 'review']);
     Route::post('leave-requests/{leave_request}/approve', [LeaveRequestController::class, 'approve']);
+    Route::post('leave-requests/{leave_request}/reject', [LeaveRequestController::class, 'reject']);
+    Route::post('leave-requests/{leave_request}/cancel', [LeaveRequestController::class, 'cancel']);
+    Route::post('leave-requests/{leave_request}/return', [LeaveRequestController::class, 'returnEarly']);
     Route::apiResource('leave-requests', LeaveRequestController::class);
 
     // السلف والعهد

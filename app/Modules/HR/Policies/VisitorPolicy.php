@@ -36,7 +36,7 @@ class VisitorPolicy
     public function view(User $user, Visitor $visitor): bool
     {
         // يمكنه العرض إذا كان موظف يملك صلاحية العرض، أو إذا كان هو الموظف المستضيف للزيارة شخصياً
-        return $user->hasPermissionTo('hr_visitors.view') || $user->employee_id === $visitor->employee_id;
+        return $user->hasPermissionTo('hr_visitors.view') || $this->hosts($user, $visitor);
     }
 
     /**
@@ -55,7 +55,15 @@ class VisitorPolicy
     {
         // يمكن التعديل إذا كان يملك صلاحية التعديل، أو إذا كان هو الموظف المستضيف والزيارة ما زالت معلقة
         return $user->hasPermissionTo('hr_visitors.update') ||
-            ($user->employee_id === $visitor->employee_id && $visitor->status === 'pending');
+            ($this->hosts($user, $visitor) && $visitor->status === 'pending');
+    }
+
+    /**
+     * هل المستخدم هو المستضيف؟ زيارة بلا مستضيف لا تخص أحداً
+     */
+    private function hosts(User $user, Visitor $visitor): bool
+    {
+        return $visitor->employee_id !== null && $user->employee_id === $visitor->employee_id;
     }
 
     /**

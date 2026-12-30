@@ -24,11 +24,19 @@ class AttendanceLogPolicy
     }
 
     /**
+     * هل يرى حضور كل الموظفين؟ غيره يرى ما يخصه وحده
+     */
+    public function viewAll(User $user): bool
+    {
+        return $user->hasPermissionTo('hr.attendance.view') || $user->hasPermissionTo('hr.attendance.manage');
+    }
+
+    /**
      * عرض قائمة سجلات الحضور (للـ HR أو للموظف نفسه)
      */
     public function viewAny(User $user): bool
     {
-        return $user->hasPermissionTo('hr.attendance.view') || !is_null($user->employee_id);
+        return $this->viewAll($user) || !is_null($user->employee_id);
     }
 
     /**
@@ -36,7 +44,7 @@ class AttendanceLogPolicy
      */
     public function view(User $user, AttendanceLog $attendanceLog): bool
     {
-        return $user->hasPermissionTo('hr.attendance.view') || $user->employee_id === $attendanceLog->employee_id;
+        return $this->viewAll($user) || $user->employee_id === $attendanceLog->employee_id;
     }
 
     /**

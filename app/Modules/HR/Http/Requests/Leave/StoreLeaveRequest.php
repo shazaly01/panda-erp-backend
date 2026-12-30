@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\HR\Http\Requests\Leave;
 
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 
 class StoreLeaveRequest extends FormRequest
 {
@@ -22,11 +23,11 @@ class StoreLeaveRequest extends FormRequest
     public function rules(): array
     {
         return [
-            // التحقق من وجود الموظف (في حال كان الـ HR هو من يدخل الطلب نيابة عنه)
-            'employee_id' => ['required', 'exists:employees,id'],
+            // يرسله من يدير الإجازات عند الإدخال نيابة عن موظف، وبدونه الطلب لصاحب الحساب
+            'employee_id' => ['nullable', 'integer', 'exists:employees,id'],
 
             // التحقق من أن نوع الإجازة صحيح وموجود
-            'leave_type_id' => ['required', 'exists:hr_leave_types,id'],
+            'leave_type_id' => ['required', 'integer', Rule::exists('hr_leave_types', 'id')->withoutTrashed()],
 
             // تواريخ الإجازة
             'start_date' => ['required', 'date'],

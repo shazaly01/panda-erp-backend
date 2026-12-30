@@ -45,7 +45,7 @@ class PayrollInputController extends Controller
 
         // فلترة بوابة الخدمة الذاتية (ESS)
         // إذا لم يكن لديه صلاحية الإدارة أو العرض العام، يرى مدخلاته الشخصية فقط
-        if ($user && !$user->can('hr.payroll_inputs.manage') && !$user->can('hr.payroll_inputs.view') && $user->employee_id) {
+        if ($user->cannot('viewAll', PayrollInput::class)) {
             $query->where('employee_id', $user->employee_id);
         }
 

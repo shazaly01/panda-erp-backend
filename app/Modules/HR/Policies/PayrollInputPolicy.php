@@ -20,12 +20,20 @@ class PayrollInputPolicy
     }
 
     /**
+     * هل يرى مدخلات كل الموظفين؟ غيره يرى ما يخصه وحده
+     */
+    public function viewAll(User $user): bool
+    {
+        return $user->hasPermissionTo('hr.payroll_inputs.view') || $user->hasPermissionTo('hr.payroll_inputs.manage');
+    }
+
+    /**
      * عرض قائمة المدخلات (الحوافز والخصومات)
      */
     public function viewAny(User $user): bool
     {
         // يمكن لموظف الـ HR عرضها، أو للموظف العادي عرض حوافزه وخصوماته فقط
-        return $user->hasPermissionTo('hr.payroll_inputs.view') || !is_null($user->employee_id);
+        return $this->viewAll($user) || !is_null($user->employee_id);
     }
 
     /**
@@ -33,7 +41,7 @@ class PayrollInputPolicy
      */
     public function view(User $user, PayrollInput $payrollInput): bool
     {
-        return $user->hasPermissionTo('hr.payroll_inputs.view') || $user->employee_id === $payrollInput->employee_id;
+        return $this->viewAll($user) || $user->employee_id === $payrollInput->employee_id;
     }
 
     /**

@@ -5,11 +5,15 @@ declare(strict_types=1);
 namespace App\Modules\HR\Http\Controllers;
 
 use App\Http\Controllers\Controller;
-use App\Modules\HR\Models\LeaveRequest;
+use App\Modules\HR\Http\Requests\Leave\LeaveReasonRequest;
+use App\Modules\HR\Http\Requests\Leave\ReturnFromLeaveRequest;
 use App\Modules\HR\Http\Requests\Leave\StoreLeaveRequest;
 use App\Modules\HR\Http\Requests\Leave\UpdateLeaveRequest;
 use App\Modules\HR\Http\Resources\LeaveRequestResource;
+use App\Modules\HR\Models\LeaveRequest;
 use App\Modules\HR\Services\LeaveService;
+use App\Modules\HR\Support\RequestedEmployee;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -37,42 +41,42 @@ class LeaveRequestController extends Controller
         $query = LeaveRequest::with(['employee', 'leaveType', 'approver']);
 
         // منطق الخدمة الذاتية (ESS)
-        // إذا لم يكن لديه صلاحية إدارة أو عرض الإجازات العامة، يرى طلباته فقط
-        if (!$user->can('hr.leaves.manage') && !$user->can('hr.leaves.view') && $user->employee_id) {
+        // إذا لم يكن لديه صلاحية إدارة أو عرض الإجازات العامة، يرى طلباته فقط (ولا شيء إن لم يُربط حسابه بموظف)
+        if ($user->cannot('viewAll', LeaveRequest::class)) {
             $query->where('employee_id', $user->employee_id);
         }
 
-        // إضافة فلاتر إضافية (حالة الطلب، نوع الإجازة)
         if ($request->filled('status')) {
             $query->where('status', $request->status);
+        }
+
+        if ($request->filled('leave_type_id')) {
+            $query->where('leave_type_id', $request->integer('leave_type_id'));
+        }
+
+        $search = trim((string) $request->input('search'));
+        if ($search !== '') {
+            $query->whereHas('employee', fn ($employee) => $employee->where(fn ($q) => $q
+                ->where('full_name', 'like', "%{$search}%")
+                ->orWhere('employee_number', 'like', "%{$search}%")));
         }
 
         return LeaveRequestResource::collection($query->latest()->paginate(15));
     }
 
     /**
-     * إنشاء طلب إجازة جديد
+     * إنشاء طلب إجازة: من يدير الإجازات يختار الموظف، وغيره يطلب لنفسه
      */
     public function store(StoreLeaveRequest $request): LeaveRequestResource
     {
         // تم الفحص تلقائياً عبر LeaveRequestPolicy@create
 
         $data = $request->validated();
-        $user = Auth::user();
+        $user = $request->user();
+        $employee = RequestedEmployee::resolve($user, $data['employee_id'] ?? null, $user->can('hr.leaves.manage'));
+        unset($data['employee_id']);
 
-        // حماية إضافية: منع الموظف العادي من تقديم طلب باسم غيره
-        if (!$user->can('hr.leaves.manage')) {
-            $data['employee_id'] = $user->employee_id;
-        }
-
-        // حساب الأيام (Logic مغلف داخل المتحكم أو يفضل نقله للسيرفس لاحقاً)
-        $start = \Carbon\Carbon::parse($data['start_date']);
-        $end = \Carbon\Carbon::parse($data['end_date']);
-        $data['total_days'] = $start->diffInDays($end) + 1;
-
-        $leaveRequest = LeaveRequest::create($data);
-
-        return new LeaveRequestResource($leaveRequest->load(['employee', 'leaveType']));
+        return $this->resource($this->leaveService->submit($employee, $data));
     }
 
     /**
@@ -81,58 +85,92 @@ class LeaveRequestController extends Controller
     public function show(LeaveRequest $leaveRequest): LeaveRequestResource
     {
         // تم الفحص تلقائياً عبر LeaveRequestPolicy@view
-        return new LeaveRequestResource($leaveRequest->load(['employee', 'leaveType', 'approver']));
+        return $this->resource($leaveRequest);
     }
 
     /**
-     * تعديل طلب الإجازة
+     * تعديل طلب الإجازة وهو معلق
      */
     public function update(UpdateLeaveRequest $request, LeaveRequest $leaveRequest): LeaveRequestResource
     {
         // تم الفحص تلقائياً عبر LeaveRequestPolicy@update
-
-        $data = $request->validated();
-
-        if (isset($data['start_date']) || isset($data['end_date'])) {
-            $start = isset($data['start_date']) ? \Carbon\Carbon::parse($data['start_date']) : \Carbon\Carbon::parse($leaveRequest->start_date);
-            $end = isset($data['end_date']) ? \Carbon\Carbon::parse($data['end_date']) : \Carbon\Carbon::parse($leaveRequest->end_date);
-            $data['total_days'] = $start->diffInDays($end) + 1;
-        }
-
-        $leaveRequest->update($data);
-
-        return new LeaveRequestResource($leaveRequest->load(['employee', 'leaveType']));
+        return $this->resource($this->leaveService->update($leaveRequest, $request->validated()));
     }
 
     /**
-     * حذف أو إلغاء الطلب
+     * سحب الطلب وهو معلق
      */
     public function destroy(LeaveRequest $leaveRequest): JsonResponse
     {
         // تم الفحص تلقائياً عبر LeaveRequestPolicy@delete
-        $leaveRequest->delete();
+        $this->leaveService->withdraw($leaveRequest);
 
         return response()->json(['message' => 'تم إلغاء طلب الإجازة بنجاح.'], 200);
     }
 
     /**
-     * اعتماد طلب الإجازة (دالة مخصصة خارج الـ Resource)
+     * ما يراه المعتمد قبل قراره: الرصيد والغياب والزملاء والراتب المرحّل
      */
-    public function approve(LeaveRequest $leaveRequest): JsonResponse
+    public function review(Request $request, LeaveRequest $leaveRequest): JsonResponse
     {
-        // هذه الدالة ليست ضمن authorizeResource، لذا نحميها يدوياً بالسياسة
         $this->authorize('approve', $leaveRequest);
 
-        try {
-            $this->leaveService->approveLeaveRequest($leaveRequest, Auth::id());
+        return response()->json(['data' => $this->leaveService->review($leaveRequest, $request->user())]);
+    }
 
-            return response()->json([
-                'message' => 'تم اعتماد الإجازة وخصم الرصيد بنجاح.',
-                'data' => new LeaveRequestResource($leaveRequest->fresh(['approver']))
-            ], 200);
+    public function approve(Request $request, LeaveRequest $leaveRequest): JsonResponse
+    {
+        $this->authorize('approve', $leaveRequest);
 
-        } catch (\Exception $e) {
-            return response()->json(['error' => $e->getMessage()], 422);
-        }
+        return $this->decided('تم اعتماد الإجازة.', $this->leaveService->approve(
+            $leaveRequest,
+            $request->user(),
+            $request->boolean('confirm_payroll'),
+        ));
+    }
+
+    public function reject(LeaveReasonRequest $request, LeaveRequest $leaveRequest): JsonResponse
+    {
+        $this->authorize('approve', $leaveRequest);
+
+        return $this->decided('تم رفض طلب الإجازة.', $this->leaveService->reject(
+            $leaveRequest,
+            $request->user(),
+            $request->validated('reason'),
+        ));
+    }
+
+    public function cancel(LeaveReasonRequest $request, LeaveRequest $leaveRequest): JsonResponse
+    {
+        $this->authorize('approve', $leaveRequest);
+
+        return $this->decided('تم إلغاء الإجازة وإعادة أيامها إلى الرصيد.', $this->leaveService->cancel(
+            $leaveRequest,
+            $request->user(),
+            $request->validated('reason'),
+            $request->boolean('confirm_payroll'),
+        ));
+    }
+
+    public function returnEarly(ReturnFromLeaveRequest $request, LeaveRequest $leaveRequest): JsonResponse
+    {
+        $this->authorize('approve', $leaveRequest);
+
+        return $this->decided('تم تسجيل العودة وإعادة الأيام الباقية إلى الرصيد.', $this->leaveService->returnEarly(
+            $leaveRequest,
+            $request->user(),
+            Carbon::parse($request->validated('last_day'))->startOfDay(),
+            $request->boolean('confirm_payroll'),
+        ));
+    }
+
+    private function decided(string $message, LeaveRequest $leaveRequest): JsonResponse
+    {
+        return response()->json(['message' => $message, 'data' => $this->resource($leaveRequest)]);
+    }
+
+    private function resource(LeaveRequest $leaveRequest): LeaveRequestResource
+    {
+        return new LeaveRequestResource($leaveRequest->load(['employee', 'leaveType', 'approver']));
     }
 }

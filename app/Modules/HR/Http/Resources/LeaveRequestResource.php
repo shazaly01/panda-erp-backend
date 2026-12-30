@@ -19,6 +19,8 @@ class LeaveRequestResource extends JsonResource
 
             // نجلب اسم الموظف واسم نوع الإجازة فقط إذا تم تحميل العلاقات (WhenLoaded) لتجنب مشكلة N+1 Query
             'employee_name' => $this->whenLoaded('employee', fn() => $this->employee->full_name),
+            'leave_type_id' => $this->leave_type_id,
+            'is_paid' => $this->whenLoaded('leaveType', fn() => (bool) $this->leaveType->is_paid),
             'leave_type_name' => $this->whenLoaded('leaveType', fn() => $this->leaveType->name),
 
             'start_date' => $this->start_date->format('Y-m-d'),
@@ -31,7 +33,10 @@ class LeaveRequestResource extends JsonResource
             'status' => $this->status,
 
             // جلب اسم المدير الذي اعتمد الطلب إن وُجد
-            'approved_by_name' => $this->whenLoaded('approver', fn() => $this->approver->name),
+            'approved_by_name' => $this->whenLoaded('approver', fn() => $this->approver->full_name),
+
+            // سبب الرفض أو الإلغاء، أو أثر العودة المبكرة
+            'decision_note' => $this->decision_note,
 
             // تاريخ تقديم الطلب
             'requested_at' => $this->created_at->format('Y-m-d H:i:s'),

@@ -41,7 +41,18 @@ class StoreEmployeeRequest extends FormRequest
             'department_id' => ['nullable', 'exists:departments,id'],
             'position_id' => ['nullable', 'exists:positions,id'],
             'manager_id' => ['nullable', 'exists:employees,id'],
-            'user_id' => ['nullable', 'exists:users,id'],
+            'user_id' => [
+                'nullable',
+                'exists:users,id',
+                Rule::unique('employees', 'user_id')->withoutTrashed(),
+            ],
+        ];
+    }
+
+    public function messages(): array
+    {
+        return [
+            'user_id.unique' => 'حساب الدخول المختار مربوط بموظف آخر. لكل موظف حساب واحد.',
         ];
     }
 }

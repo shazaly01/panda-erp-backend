@@ -6,6 +6,8 @@ namespace Tests\Feature\HR;
 
 use App\Models\User;
 use App\Modules\HR\Database\Seeders\HRPermissionsSeeder;
+use App\Modules\HR\Enums\EmployeeStatus;
+use App\Modules\HR\Enums\EmploymentType;
 use App\Modules\HR\Enums\SalaryFrequency;
 use App\Modules\HR\Models\Employee;
 use App\Modules\HR\Models\InternshipApplication;
@@ -95,7 +97,13 @@ class HrPermissionsTest extends ApiTestCase
     /** من يدير السلف يضيف طلباً ويلغيه وهو معلّق فقط، والإجازات بالقاعدة نفسها */
     private function checkPendingLoans(): void
     {
-        $employee = Employee::withInterns()->firstOrFail();
+        $employee = Employee::create([
+            'full_name'       => 'موظف',
+            'employee_number' => 'EMP-P1',
+            'join_date'       => '2026-01-01',
+            'status'          => EmployeeStatus::InService,
+            'employment_type' => EmploymentType::FullTime,
+        ]);
         $request = ['employee_id' => $employee->id, 'amount' => 100, 'reason' => 'علاج', 'deduction_start_date' => '2027-02-01', 'installments_count' => 1];
 
         Sanctum::actingAs($this->userWith('hr.loans.manage'));

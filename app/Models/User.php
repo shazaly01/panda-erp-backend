@@ -71,6 +71,14 @@ class User extends Authenticatable
         return $this->hasOne(Employee::class);
     }
 
+    /**
+     * رقم الموظف صاحب الحساب، أو null إن لم يُربط الحساب بموظف (الربط محفوظ في employees.user_id)
+     */
+    public function getEmployeeIdAttribute(): ?int
+    {
+        return $this->employee?->id;
+    }
+
     public function defaultCostCenter()
     {
         return $this->belongsTo(\App\Modules\Accounting\Models\CostCenter::class, 'default_cost_center_id');

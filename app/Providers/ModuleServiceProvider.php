@@ -147,6 +147,7 @@ class ModuleServiceProvider extends ServiceProvider
         Gate::policy(\App\Modules\HR\Models\AttendanceLog::class, \App\Modules\HR\Policies\AttendanceLogPolicy::class);
         Gate::policy(\App\Modules\HR\Models\Shift::class, \App\Modules\HR\Policies\ShiftPolicy::class);
         Gate::policy(\App\Modules\HR\Models\LeaveRequest::class, \App\Modules\HR\Policies\LeaveRequestPolicy::class);
+        Gate::policy(\App\Modules\HR\Models\LeaveType::class, \App\Modules\HR\Policies\LeaveTypePolicy::class);
         Gate::policy(\App\Modules\HR\Models\Loan::class, \App\Modules\HR\Policies\LoanPolicy::class);
         Gate::policy(\App\Modules\HR\Models\HrLeavePass::class, \App\Modules\HR\Policies\HrLeavePassPolicy::class);
         Gate::policy(\App\Modules\HR\Models\InternshipApplication::class, \App\Modules\HR\Policies\InternshipApplicationPolicy::class);

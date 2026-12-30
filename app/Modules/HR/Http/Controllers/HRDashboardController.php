@@ -186,7 +186,16 @@ class HRDashboardController extends Controller
 
         $totalActiveEmployees = (int) $statusCounts->sum();
         $inServiceCount = (int) ($statusCounts[EmployeeStatus::InService->value] ?? 0);
-        $onLeaveCount = (int) ($statusCounts[EmployeeStatus::Leave->value] ?? 0);
+        // في إجازة اليوم: إجازة معتمدة تشمل اليوم، أو حالة «إجازة» المسجلة في ملف الموظف
+        $onLeaveCount = (clone $activeEmployeesQuery)
+            ->where(fn (Builder $q) => $q
+                ->where('status', EmployeeStatus::Leave->value)
+                ->orWhereIn('id', LeaveRequest::query()
+                    ->select('employee_id')
+                    ->where('status', 'approved')
+                    ->where('start_date', '<=', $todayStr)
+                    ->where('end_date', '>=', $todayStr)))
+            ->count();
 
         $activeContractsStats = Contract::query()
             ->join('employees', 'contracts.employee_id', '=', 'employees.id')

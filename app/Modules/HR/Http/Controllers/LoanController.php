@@ -11,6 +11,7 @@ use App\Modules\HR\Http\Requests\Loan\UpdateLoanRequest;
 use App\Modules\HR\Http\Resources\LoanResource;
 use App\Modules\HR\Models\Loan;
 use App\Modules\HR\Services\LoanService;
+use App\Modules\HR\Support\RequestedEmployee;
 use Exception;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -38,7 +39,7 @@ class LoanController extends Controller
         ]);
 
         // منطق الخدمة الذاتية (ESS): إذا لم يكن لديه صلاحية العرض العام يرى سلفه الشخصية فقط
-        if (!$user->can('hr.loans.view') && !$user->can('hr.loans.manage') && $user->employee_id) {
+        if ($user->cannot('viewAll', Loan::class)) {
             $query->where('employee_id', $user->employee_id);
         }
 
@@ -75,13 +76,10 @@ class LoanController extends Controller
     public function store(StoreLoanRequest $request): LoanResource
     {
         $data = $request->validated();
-        $user = Auth::user();
+        $user = $request->user();
+        $data['employee_id'] = RequestedEmployee::resolve($user, $data['employee_id'] ?? null, $user->can('hr.loans.manage'))->id;
 
-        if (!$user->can('hr.loans.manage')) {
-            $data['employee_id'] = $user->employee_id;
-        }
-
-        $loan = Loan::create($data);
+        $loan = Loan::create($data)->refresh();
 
         return new LoanResource($loan->load(['employee:id,full_name,employee_number', 'installments']));
     }
@@ -106,7 +104,7 @@ class LoanController extends Controller
      */
     public function update(UpdateLoanRequest $request, Loan $loan): LoanResource
     {
-        $loan->update($request->validated());
+        $loan = $this->loanService->updatePending($loan, $request->validated());
 
         return new LoanResource($loan->load(['employee:id,full_name,employee_number', 'installments']));
     }
@@ -116,7 +114,7 @@ class LoanController extends Controller
      */
     public function destroy(Loan $loan): JsonResponse
     {
-        $loan->delete();
+        $this->loanService->withdraw($loan);
 
         return response()->json(['message' => 'تم إلغاء طلب السلفة بنجاح.'], 200);
     }

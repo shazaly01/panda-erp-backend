@@ -77,7 +77,18 @@ class UpdateEmployeeRequest extends FormRequest
                 Rule::notIn([$employeeId instanceof \Illuminate\Database\Eloquent\Model ? $employeeId->id : $employeeId])
             ],
 
-            'user_id' => ['nullable', 'exists:users,id'],
+            'user_id' => [
+                'nullable',
+                'exists:users,id',
+                Rule::unique('employees', 'user_id')->ignore($employeeId)->withoutTrashed(),
+            ],
+        ];
+    }
+
+    public function messages(): array
+    {
+        return [
+            'user_id.unique' => 'حساب الدخول المختار مربوط بموظف آخر. لكل موظف حساب واحد.',
         ];
     }
 }

@@ -49,7 +49,7 @@ class EmployeeDisciplinaryActionController extends Controller
             ]);
 
         // عزل الخدمة الذاتية للموظف العادي لعرض جزاءاته الشخصية فقط
-        if ($user && !$user->hasRole('HR Manager') && !$user->can('hr.disciplinary_actions.view') && $user->employee_id) {
+        if ($user->cannot('viewAll', EmployeeDisciplinaryAction::class)) {
             $query->where('employee_id', $user->employee_id);
         }
 

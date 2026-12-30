@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\HR\Http\Requests\Leave;
 
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 
 class UpdateLeaveRequest extends FormRequest
 {
@@ -17,7 +18,7 @@ class UpdateLeaveRequest extends FormRequest
     {
         return [
             // استخدمنا sometimes لكي لا نجبر الواجهة الأمامية على إرسال كل الحقول في حالة التعديل الجزئي
-            'leave_type_id' => ['sometimes', 'required', 'exists:hr_leave_types,id'],
+            'leave_type_id' => ['sometimes', 'required', 'integer', Rule::exists('hr_leave_types', 'id')->withoutTrashed()],
             'start_date'    => ['sometimes', 'required', 'date'],
             'end_date'      => ['sometimes', 'required', 'date', 'after_or_equal:start_date'],
             'reason'        => ['nullable', 'string', 'max:500'],

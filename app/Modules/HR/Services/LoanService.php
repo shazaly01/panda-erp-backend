@@ -17,6 +17,7 @@ use App\Modules\HR\Models\LoanInstallment;
 use Carbon\Carbon;
 use Exception;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class LoanService
 {
@@ -24,6 +25,44 @@ class LoanService
         protected VoucherService $voucherService,
         protected AccountMappingService $accountMappingService
     ) {}
+
+    /**
+     * تعديل السلفة وهي معلقة. بعد الاعتماد لا يغيّر تعديلها أقساطها
+     *
+     * @param  array<string, mixed>  $data
+     */
+    public function updatePending(Loan $loan, array $data): Loan
+    {
+        return DB::transaction(function () use ($loan, $data): Loan {
+            $locked = $this->lockPending($loan);
+            $locked->update($data);
+
+            return $locked;
+        });
+    }
+
+    public function withdraw(Loan $loan): void
+    {
+        DB::transaction(fn () => $this->lockPending($loan)->delete());
+    }
+
+    private function lockPending(Loan $loan): Loan
+    {
+        $locked = Loan::whereKey($loan->id)->lockForUpdate()->firstOrFail();
+
+        if ($locked->status !== 'pending') {
+            throw ValidationException::withMessages(['loan' => ['لا تُعدّل السلفة أو تُلغى بعد اتخاذ القرار فيها.']]);
+        }
+
+        return $locked;
+    }
+
+    private function assertNotOwn(Loan $loan, int $approverId): void
+    {
+        if ($loan->employee?->user_id !== null && (int) $loan->employee->user_id === $approverId) {
+            throw new Exception('هذه سلفتك أنت، فيقرر فيها شخص آخر.');
+        }
+    }
 
     /**
      * اعتماد السلفة وتوليد جدول الأقساط آلياً
@@ -36,6 +75,8 @@ class LoanService
             if ($lockedLoan->status !== 'pending') {
                 throw new Exception("لا يمكن اعتماد هذه السلفة لأن حالتها الحالية: {$lockedLoan->status}");
             }
+
+            $this->assertNotOwn($lockedLoan, $approverId);
 
             // 1. تحديث حالة السلفة
             $lockedLoan->update([
@@ -78,6 +119,8 @@ class LoanService
             if ($lockedLoan->status !== 'pending') {
                 throw new Exception('لا يمكن رفض هذه السلفة لأنها ليست في حالة انتظار.');
             }
+
+            $this->assertNotOwn($lockedLoan, $approverId);
 
             $lockedLoan->update([
                 'status'      => 'rejected',

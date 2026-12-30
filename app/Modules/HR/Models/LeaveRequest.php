@@ -24,6 +24,7 @@ class LeaveRequest extends Model
         'reason',
         'status',
         'approved_by',
+        'decision_note',
     ];
 
     protected $casts = [

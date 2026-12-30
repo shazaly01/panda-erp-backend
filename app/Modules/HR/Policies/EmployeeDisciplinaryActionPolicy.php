@@ -26,11 +26,19 @@ class EmployeeDisciplinaryActionPolicy
     }
 
     /**
+     * هل يرى جزاءات كل الموظفين؟ غيره يرى ما يخصه وحده
+     */
+    public function viewAll(User $user): bool
+    {
+        return $user->hasPermissionTo('hr.disciplinary_actions.view');
+    }
+
+    /**
      * عرض سجل المخالفات والجزاءات (للـ HR أو للموظف نفسه)
      */
     public function viewAny(User $user): bool
     {
-        return $user->hasPermissionTo('hr.disciplinary_actions.view')
+        return $this->viewAll($user)
             || !is_null($user->employee_id);
     }
 
@@ -39,7 +47,7 @@ class EmployeeDisciplinaryActionPolicy
      */
     public function view(User $user, EmployeeDisciplinaryAction $action): bool
     {
-        return $user->hasPermissionTo('hr.disciplinary_actions.view')
+        return $this->viewAll($user)
             || $user->employee_id === $action->employee_id;
     }
 

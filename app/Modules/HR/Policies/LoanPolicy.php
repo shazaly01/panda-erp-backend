@@ -20,11 +20,19 @@ class LoanPolicy
     }
 
     /**
+     * هل يرى سلف كل الموظفين؟ غيره يرى ما يخصه وحده
+     */
+    public function viewAll(User $user): bool
+    {
+        return $user->hasPermissionTo('hr.loans.view') || $user->hasPermissionTo('hr.loans.manage');
+    }
+
+    /**
      * عرض قائمة السلف
      */
     public function viewAny(User $user): bool
     {
-        return $user->hasPermissionTo('hr.loans.view') || $user->hasPermissionTo('hr.loans.request');
+        return $this->viewAll($user) || $user->hasPermissionTo('hr.loans.request');
     }
 
     /**
@@ -32,7 +40,7 @@ class LoanPolicy
      */
     public function view(User $user, Loan $loan): bool
     {
-        return $user->hasPermissionTo('hr.loans.view') || $user->employee_id === $loan->employee_id;
+        return $this->viewAll($user) || $user->employee_id === $loan->employee_id;
     }
 
     /**
@@ -48,12 +56,9 @@ class LoanPolicy
      */
     public function update(User $user, Loan $loan): bool
     {
-        if ($user->hasPermissionTo('hr.loans.manage')) {
-            return true;
-        }
-
-        // يُمنع تعديل السلفة نهائياً إذا تم اعتمادها أو صرفها
-        return $user->employee_id === $loan->employee_id && $loan->status === 'pending';
+        // المعلّقة فقط: يعدّلها صاحبها أو من يدير السلف. بعد الاعتماد تكون أقساطها قد وُلدت
+        return $loan->status === 'pending'
+            && ($user->hasPermissionTo('hr.loans.manage') || $user->employee_id === $loan->employee_id);
     }
 
     /**

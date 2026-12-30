@@ -450,14 +450,7 @@ class DisciplinaryEngineService
         // إذا تم تعديل البصمة وتبرير التأخير/الغياب ولم يعد يستوفي شرط المخالفة: إلغاء الجزاء غير المرحّل تلقائياً
         if (!$isViolated) {
             if ($existingAction) {
-                $linkedInput = PayrollInput::where('disciplinary_action_id', $existingAction->id)->first();
-                if (!$linkedInput || !$linkedInput->is_processed) {
-                    $this->cancelAction(
-                        $existingAction,
-                        'إلغاء تلقائي بعد تحديث سجل الحضور وزوال سبب المخالفة.',
-                        Auth::id()
-                    );
-                }
+                $this->cancelUnfounded($existingAction);
             }
             return;
         }
@@ -518,21 +511,26 @@ class DisciplinaryEngineService
             $totalMetric += $this->extractMetricFromLog($pLog, $violationType->detection_mode);
         }
 
-        if (!$this->matchesThreshold($totalMetric, $violationType)) {
-            return;
-        }
-
-        // منع إصدار أكثر من جزاء تراكمي واحد لنفس الموظف ونفس اللائحة في نفس الفترة المالية
-        $alreadyIssuedForPeriod = EmployeeDisciplinaryAction::where('employee_id', $employee->id)
+        // جزاء تراكمي واحد لنفس الموظف ونفس اللائحة في الفترة المالية
+        $issuedForPeriod = EmployeeDisciplinaryAction::where('employee_id', $employee->id)
             ->where('violation_type_id', $violationType->id)
             ->where('pay_period_id', $period->id)
             ->whereIn('status', [
                 EmployeeDisciplinaryAction::STATUS_PENDING,
                 EmployeeDisciplinaryAction::STATUS_APPROVED,
             ])
-            ->exists();
+            ->first();
 
-        if ($alreadyIssuedForPeriod) {
+        if (!$this->matchesThreshold($totalMetric, $violationType)) {
+            // صُحح الحضور فلم يعد المجموع يستوفي المخالفة. الجزاء المسجل يدوياً ليس له سجل حضور فلا يُلغى
+            if ($issuedForPeriod?->attendance_log_id !== null) {
+                $this->cancelUnfounded($issuedForPeriod);
+            }
+
+            return;
+        }
+
+        if ($issuedForPeriod) {
             return;
         }
 
@@ -546,6 +544,20 @@ class DisciplinaryEngineService
             attendanceLogId: $log->id,
             payPeriodId: $period->id
         );
+    }
+
+    /**
+     * إلغاء جزاء تلقائي زال سببه، ما لم يدخل خصمه في مسير رواتب
+     */
+    protected function cancelUnfounded(EmployeeDisciplinaryAction $action): void
+    {
+        $linkedInput = PayrollInput::where('disciplinary_action_id', $action->id)->first();
+
+        if ($linkedInput?->is_processed) {
+            return;
+        }
+
+        $this->cancelAction($action, 'إلغاء تلقائي بعد تحديث سجل الحضور وزوال سبب المخالفة.', Auth::id());
     }
 
     /**
