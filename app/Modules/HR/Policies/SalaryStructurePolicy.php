@@ -9,7 +9,8 @@ class SalaryStructurePolicy
 {
     public function viewAny(User $user): bool
     {
-        return $user->can('hr.settings.manage');
+        // نموذج العقد يختار من هذه القائمة، فيقرؤها من يدير العقود دون أن يعدّلها
+        return $user->can('hr.settings.manage') || $user->can('hr.contracts.manage');
     }
 
     public function view(User $user, SalaryStructure $salaryStructure): bool

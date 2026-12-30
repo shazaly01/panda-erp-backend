@@ -13,7 +13,7 @@ class ConvertInternToFullTimeRequest extends FormRequest
      */
     public function authorize(): bool
     {
-        return $this->user()->hasPermissionTo('hr.employees.convert');
+        return $this->user()->can('hr.employees.convert');
     }
 
     /**

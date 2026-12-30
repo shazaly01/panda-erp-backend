@@ -4,14 +4,14 @@ declare(strict_types=1);
 
 namespace App\Modules\HR\Http\Requests\InternetVoucher;
 
+use App\Modules\HR\Models\InternetVoucher;
 use Illuminate\Foundation\Http\FormRequest;
 
 class AssignInternetVoucherRequest extends FormRequest
 {
     public function authorize(): bool
     {
-        // يجب إضافة صلاحية 'internet_vouchers.assign' في نظام الصلاحيات لديك
-        return $this->user()->hasPermissionTo('internet_vouchers.assign');
+        return $this->user()->can('assign', InternetVoucher::class);
     }
 
     public function rules(): array

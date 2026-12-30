@@ -12,7 +12,8 @@ class PayGroupPolicy
      */
     public function viewAny(User $user): bool
     {
-        return $user->can('hr.pay_groups.view');
+        // نموذج العقد يختار من هذه القائمة، فيقرؤها من يدير العقود دون أن يعدّلها
+        return $user->can('hr.pay_groups.view') || $user->can('hr.contracts.manage');
     }
 
     /**

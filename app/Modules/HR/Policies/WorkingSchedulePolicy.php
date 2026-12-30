@@ -17,7 +17,8 @@ class WorkingSchedulePolicy
      */
     public function viewAny(User $user): bool
     {
-        return $user->hasPermissionTo('hr.working_schedules.view');
+        // نموذج العقد يختار من هذه القائمة، فيقرؤها من يدير العقود دون أن يعدّلها
+        return $user->hasPermissionTo('hr.working_schedules.view') || $user->hasPermissionTo('hr.contracts.manage');
     }
 
     /**

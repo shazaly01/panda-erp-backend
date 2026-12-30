@@ -45,7 +45,7 @@ class LeaveRequestPolicy
      */
     public function create(User $user): bool
     {
-        return $user->hasPermissionTo('hr.leaves.request');
+        return $user->hasPermissionTo('hr.leaves.request') || $user->hasPermissionTo('hr.leaves.manage');
     }
 
     /**
@@ -67,8 +67,9 @@ class LeaveRequestPolicy
      */
     public function delete(User $user, LeaveRequest $leaveRequest): bool
     {
-        // الموظف يمكنه الحذف/الإلغاء فقط إذا كان الطلب معلقاً ولم يتم اتخاذ إجراء عليه
-        return $user->employee_id === $leaveRequest->employee_id && $leaveRequest->status === 'pending';
+        // المعلّق فقط: يلغيه صاحبه أو من يدير الإجازات، وما اتُّخذ فيه قرار لا يُلغى
+        return $leaveRequest->status === 'pending'
+            && ($user->hasPermissionTo('hr.leaves.manage') || $user->employee_id === $leaveRequest->employee_id);
     }
 
     /**

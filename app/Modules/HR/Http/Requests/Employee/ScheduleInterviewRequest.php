@@ -13,7 +13,7 @@ class ScheduleInterviewRequest extends FormRequest
      */
     public function authorize(): bool
     {
-        return $this->user()->hasPermissionTo('hr.internship_applications.interview');
+        return $this->user()->can('hr.internship_applications.interview');
     }
 
     /**

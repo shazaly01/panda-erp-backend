@@ -82,7 +82,7 @@ public function index(Request $request) // أزلنا JsonResponse لتتواف�
      */
     public function generate(GeneratePayPeriodsRequest $request, PayPeriodGeneratorService $generatorService): JsonResponse
     {
-        // $this->authorize('create', PayPeriod::class); // تأكد من التراخيص
+        $this->authorize('create', PayPeriod::class);
 
         try {
             $payGroup = \App\Modules\HR\Models\PayGroup::findOrFail($request->pay_group_id);

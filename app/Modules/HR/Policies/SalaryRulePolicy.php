@@ -12,8 +12,10 @@ class SalaryRulePolicy
      */
     public function viewAny(User $user): bool
     {
-        // استخدام الصلاحية العامة لإعدادات الرواتب
-        return $user->can('hr.settings.manage');
+        // نموذج العقد ونافذة المدخلات المالية يختاران من القواعد، فيقرؤها من يديرهما دون أن يعدّلها
+        return $user->can('hr.settings.manage')
+            || $user->can('hr.contracts.manage')
+            || $user->can('hr.payroll_inputs.manage');
     }
 
     public function view(User $user, SalaryRule $salaryRule): bool

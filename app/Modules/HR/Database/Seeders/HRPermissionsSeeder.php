@@ -166,11 +166,11 @@ class HRPermissionsSeeder extends Seeder
             ],
             'pay_groups' => [
                 'title' => 'مجموعات وفئات الدفع',
-                'actions' => ['view' => 'عرض'],
+                'actions' => ['view' => 'عرض', 'manage' => 'إدارة كاملة'],
             ],
             'pay_periods' => [
                 'title' => 'فترات الدفع المالية',
-                'actions' => ['view' => 'عرض'],
+                'actions' => ['view' => 'عرض', 'manage' => 'إدارة كاملة'],
             ],
             'overtime_policies' => [
                 'title' => 'سياسات العمل الإضافي',
@@ -178,7 +178,7 @@ class HRPermissionsSeeder extends Seeder
             ],
             'internet_vouchers' => [
                 'title' => 'كوبونات الإنترنت والشبكة',
-                'actions' => ['view' => 'عرض'],
+                'actions' => ['view' => 'عرض', 'import' => 'استيراد الأكواد', 'assign' => 'صرف كود لموظف'],
             ],
             'hr_leave_passes' => [
                 'title' => 'أذونات الخروج المؤقتة للموظفين',

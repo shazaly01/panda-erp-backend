@@ -14,7 +14,7 @@ class StoreManualApplicationRequest extends FormRequest
      */
     public function authorize(): bool
     {
-        return $this->user()->hasPermissionTo('hr.internship_applications.create');
+        return $this->user()->can('hr.internship_applications.create');
     }
 
     /**

@@ -40,7 +40,7 @@ class LoanPolicy
      */
     public function create(User $user): bool
     {
-        return $user->hasPermissionTo('hr.loans.request');
+        return $user->hasPermissionTo('hr.loans.request') || $user->hasPermissionTo('hr.loans.manage');
     }
 
     /**
@@ -61,7 +61,9 @@ class LoanPolicy
      */
     public function delete(User $user, Loan $loan): bool
     {
-        return $user->employee_id === $loan->employee_id && $loan->status === 'pending';
+        // المعلّقة فقط: يلغيها صاحبها أو من يدير السلف، وما اتُّخذ فيها قرار لا تُلغى
+        return $loan->status === 'pending'
+            && ($user->hasPermissionTo('hr.loans.manage') || $user->employee_id === $loan->employee_id);
     }
 
     /**

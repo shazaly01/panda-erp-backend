@@ -12,7 +12,8 @@ class OvertimePolicyPolicy
      */
     public function viewAny(User $user): bool
     {
-        return $user->can('hr.overtime_policies.view');
+        // نموذج العقد يختار من هذه القائمة، فيقرؤها من يدير العقود دون أن يعدّلها
+        return $user->can('hr.overtime_policies.view') || $user->can('hr.contracts.manage');
     }
 
     /**

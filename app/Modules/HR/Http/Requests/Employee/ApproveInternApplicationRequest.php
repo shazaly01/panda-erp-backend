@@ -1,6 +1,6 @@
 <?php
 
-declare(declare_types=1);
+declare(strict_types=1);
 
 namespace App\Modules\HR\Http\Requests\Employee;
 
@@ -9,11 +9,11 @@ use Illuminate\Foundation\Http\FormRequest;
 class ApproveInternApplicationRequest extends FormRequest
 {
     /**
-     * التحقق من امتلاك الموظف لصلاحية الشاشة الموحدة لإتمام عملية الاعتماد والقبول
+     * التحقق من امتلاك الموظف لصلاحية اعتماد وقبول المتقدم
      */
     public function authorize(): bool
     {
-        return $this->user()->hasPermissionTo('hr.internship_applications.view');
+        return $this->user()->can('hr.internship_applications.approve');
     }
 
     /**

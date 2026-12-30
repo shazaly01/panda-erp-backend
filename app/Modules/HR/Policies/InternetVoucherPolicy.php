@@ -13,6 +13,14 @@ class InternetVoucherPolicy
     use HandlesAuthorization;
 
     /**
+     * عرض الأكواد (الكود نفسه يفتح الإنترنت، فلا يراه إلا المخوّل)
+     */
+    public function viewAny(User $user): bool
+    {
+        return $user->hasPermissionTo('internet_vouchers.view');
+    }
+
+    /**
      * تحديد من يحق له استيراد الأكواد من الإكسيل
      */
     public function import(User $user): bool
@@ -20,5 +28,11 @@ class InternetVoucherPolicy
         return $user->hasPermissionTo('internet_vouchers.import');
     }
 
-    // يمكننا إضافة باقي الصلاحيات (viewAny, view, create, delete) لاحقاً عند الحاجة لها
+    /**
+     * صرف كود يدوياً لموظف
+     */
+    public function assign(User $user): bool
+    {
+        return $user->hasPermissionTo('internet_vouchers.assign');
+    }
 }

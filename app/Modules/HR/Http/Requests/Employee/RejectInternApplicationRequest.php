@@ -9,11 +9,11 @@ use Illuminate\Foundation\Http\FormRequest;
 class RejectInternApplicationRequest extends FormRequest
 {
     /**
-     * التحقق من امتلاك المستخدم لصلاحية الشاشة الموحدة قبل إتمام عملية الرفض
+     * التحقق من امتلاك المستخدم لصلاحية رفض الطلب
      */
     public function authorize(): bool
     {
-        return $this->user()->hasPermissionTo('hr.internship_applications.view');
+        return $this->user()->can('hr.internship_applications.reject');
     }
 
     /**

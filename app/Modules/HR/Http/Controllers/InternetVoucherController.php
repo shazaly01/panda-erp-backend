@@ -27,8 +27,7 @@ class InternetVoucherController extends Controller
      */
     public function index(Request $request)
     {
-        // التحقق من صلاحية العرض
-        // $this->authorize('viewAny', InternetVoucher::class);
+        $this->authorize('viewAny', InternetVoucher::class);
 
         $query = InternetVoucher::with('employee')->latest();
 
