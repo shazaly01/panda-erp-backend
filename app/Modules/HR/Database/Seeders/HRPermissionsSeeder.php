@@ -87,6 +87,14 @@ class HRPermissionsSeeder extends Seeder
                     'delete' => 'حذف',
                 ],
             ],
+            'appraisals' => [
+                'title' => 'تقييم الأداء',
+                'actions' => [
+                    'rate' => 'تقييم الفريق (للمشرف والمدير)',
+                    'view' => 'عرض نتائج الموظفين',
+                    'manage' => 'الإعداد وإقفال الشهر والتقييم نيابة عن المشرف',
+                ],
+            ],
             'shifts' => [
                 'title' => 'الورديات وساعات العمل',
                 'actions' => ['view' => 'عرض', 'create' => 'إضافة', 'update' => 'تعديل', 'delete' => 'حذف'],

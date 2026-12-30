@@ -23,6 +23,8 @@ use App\Modules\HR\Http\Controllers\PayGroupController;
 use App\Modules\HR\Http\Controllers\PayPeriodController;
 use App\Modules\HR\Http\Controllers\ViolationTypeController;
 use App\Modules\HR\Http\Controllers\EmployeeDisciplinaryActionController;
+use App\Modules\HR\Http\Controllers\AppraisalController;
+use App\Modules\HR\Http\Controllers\TeamRatingController;
 
 // 🌟 المتحكمات الجديدة الخاصة بمعمارية الجدولة
 use App\Modules\HR\Http\Controllers\WorkingScheduleController;
@@ -212,6 +214,24 @@ Route::middleware('auth:sanctum')
     Route::apiResource('disciplinary-actions', EmployeeDisciplinaryActionController::class)
         ->parameters(['disciplinary-actions' => 'disciplinary_action'])
         ->except(['update']);
+
+    // تقييم الأداء: تقييم الفريق (يومي وشهري)، ونتائج الشهر وإقفاله، والإعداد
+    Route::prefix('appraisals')->name('hr.appraisals.')->group(function () {
+        Route::get('team', [TeamRatingController::class, 'context'])->name('team');
+        Route::get('team/day', [TeamRatingController::class, 'day'])->name('team.day');
+        Route::post('team/day', [TeamRatingController::class, 'saveDay'])->name('team.day.save');
+        Route::get('team/month', [TeamRatingController::class, 'month'])->name('team.month');
+        Route::post('team/month', [TeamRatingController::class, 'saveMonth'])->name('team.month.save');
+
+        Route::get('policy', [AppraisalController::class, 'policy'])->name('policy');
+        Route::put('policy', [AppraisalController::class, 'updatePolicy'])->name('policy.update');
+
+        Route::get('/', [AppraisalController::class, 'index'])->name('index');
+        Route::post('close', [AppraisalController::class, 'close'])->name('close');
+        Route::get('employees/{employee}', [AppraisalController::class, 'show'])->name('show');
+        Route::get('employees/{employee}/history', [AppraisalController::class, 'history'])->name('history');
+        Route::post('employees/{employee}/reopen', [AppraisalController::class, 'reopen'])->name('reopen');
+    });
 
     // -------------------------------------------
     // أكواد الإنترنت (Internet Vouchers)
