@@ -102,7 +102,7 @@ class PatientVisitTest extends ClinicTestCase
     {
         $this->book(null, ['patient_id' => $this->patient('غريب')->id])->assertJsonValidationErrors('patient_id');
         $this->book(null, ['visit_date' => '2027-01-04'])->assertJsonValidationErrors('schedule_id');
-        $this->book(null, ['visit_date' => '2027-01-24'])->assertJsonValidationErrors('visit_date');
+        $this->book(null, ['visit_date' => '2027-02-14'])->assertJsonValidationErrors('visit_date');
         $this->book()->assertCreated();
         $this->book()->assertJsonValidationErrors('patient_id');
     }

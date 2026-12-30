@@ -65,12 +65,15 @@ class PatientCatalogTest extends ClinicTestCase
     }
 
     #[Test]
-    public function availability_lists_only_working_days_for_two_weeks(): void
+    public function availability_lists_only_working_days_up_to_a_monthly_follow_up(): void
     {
         $slots = $this->slots();
 
-        $this->assertSame(['2027-01-03', '2027-01-10', '2027-01-17'], $slots->pluck('date')->unique()->values()->all());
-        $this->assertCount(6, $slots);
+        $this->assertSame(
+            ['2027-01-03', '2027-01-10', '2027-01-17', '2027-01-24', '2027-01-31', '2027-02-07'],
+            $slots->pluck('date')->unique()->values()->all()
+        );
+        $this->assertCount(12, $slots);
         $this->assertSame('09:00', $slots[0]['expected_entry_time']);
         $this->assertNull($slots[0]['remaining']);
     }

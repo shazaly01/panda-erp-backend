@@ -18,7 +18,7 @@ class ReceptionAppointmentsTest extends ClinicTestCase
     private const NEXT_WEEK = '2027-01-10';
 
     #[Test]
-    public function reception_sees_ninety_days_and_the_app_stays_at_fourteen(): void
+    public function reception_sees_ninety_days_and_the_app_thirty_five(): void
     {
         $url = "doctors/{$this->doctor->id}/availability?medical_center_id={$this->center->id}";
 
@@ -27,7 +27,7 @@ class ReceptionAppointmentsTest extends ClinicTestCase
 
         $this->assertSame('2027-04-03', now()->addDays(90)->toDateString());
         $this->assertSame('2027-03-28', end($staff)['date']);
-        $this->assertSame('2027-01-17', end($app)['date']);
+        $this->assertSame('2027-02-07', end($app)['date']);
         $this->as(User::factory()->create())->getJson("/api/clinic/{$url}")->assertForbidden();
     }
 
