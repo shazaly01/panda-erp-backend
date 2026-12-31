@@ -16,6 +16,7 @@ use App\Modules\Inventory\Models\Warehouse;
 use App\Modules\Inventory\Services\RecipeService;
 use App\Modules\Inventory\Services\StockMovementService;
 use App\Modules\Kitchen\Services\SalesConsumptionService;
+use App\Modules\Loyalty\Services\SaleLoyaltyService;
 use App\Modules\Sales\Models\PosShift;
 use App\Modules\Sales\Models\PosTable;
 use App\Modules\Sales\Models\PosTerminal;
@@ -35,7 +36,8 @@ class SalesInvoiceService
         protected StockMovementService $stockMovementService,
         protected SalesAccountingService $salesAccountingService,
         protected RecipeService $recipes,
-        protected SalesConsumptionService $kitchen
+        protected SalesConsumptionService $kitchen,
+        protected SaleLoyaltyService $loyalty
     ) {}
 
     public function paginate(array $filters = [], int $perPage = 15): LengthAwarePaginator
@@ -142,6 +144,9 @@ class SalesInvoiceService
             'payments.bankAccount',
             'payments.creator',
             'returns',
+            'items.loyaltyOffer',
+            'loyalty.level',
+            'loyalty.member' => fn ($query) => $query->withSum('movements', 'points'),
         ])->findOrFail($id);
     }
 
@@ -157,6 +162,8 @@ class SalesInvoiceService
             'items.unit',
             'payments.box',
             'payments.bankAccount',
+            'items.loyaltyOffer',
+            'loyalty',
         ])->where('uuid', $uuid)->firstOrFail();
     }
 
@@ -231,6 +238,8 @@ class SalesInvoiceService
             if ($partnerId <= 0) {
                 throw new RuntimeException('يجب تحديد العميل أو تعيين عميل افتراضي لنقطة البيع.');
             }
+
+            $data = $this->loyalty->prepareNew($data, $partnerId);
 
             $currencyId = $this->resolveDefaultCurrencyId(
                 ! empty($data['currency_id']) ? (int) $data['currency_id'] : null
@@ -346,6 +355,7 @@ class SalesInvoiceService
                     'total_amount' => $itemData['total_amount'],
                     'options' => $itemData['options'] ?? null,
                     'notes' => $itemData['notes'] ?? null,
+                    'loyalty_offer_id' => $itemData['loyalty_offer_id'] ?? null,
                 ]);
             }
 
@@ -375,7 +385,7 @@ class SalesInvoiceService
 
             if (! empty($data['auto_post'])) {
                 $this->confirm($invoice, $userId);
-                return $this->post($invoice->fresh(), $userId);
+                return $this->post($invoice->fresh(), $userId, null, $data);
             }
 
             $this->syncOpenTableConsumption($invoice, $userId);
@@ -446,6 +456,8 @@ class SalesInvoiceService
                     ? (int) $data['currency_id']
                     : ($invoice->currency_id ? (int) $invoice->currency_id : null)
             );
+
+            $data = $this->loyalty->prepareUpdate($invoice, $data, $wasPosted);
 
             $itemsPayload = $data['items'] ?? $invoice->items()->get()->map(function (SalesInvoiceItem $item): array {
                 return [
@@ -563,6 +575,7 @@ class SalesInvoiceService
                             'total_amount' => $itemData['total_amount'],
                             'options' => $itemData['options'] ?? null,
                             'notes' => $itemData['notes'] ?? null,
+                            'loyalty_offer_id' => $itemData['loyalty_offer_id'] ?? null,
                         ]);
                     } else {
                         $invoice->items()->create([
@@ -580,6 +593,7 @@ class SalesInvoiceService
                             'total_amount' => $itemData['total_amount'],
                             'options' => $itemData['options'] ?? null,
                             'notes' => $itemData['notes'] ?? null,
+                            'loyalty_offer_id' => $itemData['loyalty_offer_id'] ?? null,
                         ]);
                     }
                 }
@@ -589,7 +603,7 @@ class SalesInvoiceService
                 if ($invoice->status === 'draft') {
                     $invoice->update(['status' => 'confirmed']);
                 }
-                return $this->post($invoice->fresh(), $userId, $originallyPostedAt);
+                return $this->post($invoice->fresh(), $userId, $originallyPostedAt, $data);
             }
 
             // دعم إغلاق وترحيل الفواتير المعلّقة والطاولات المفتوحة في خطوة ذرية واحدة
@@ -597,7 +611,7 @@ class SalesInvoiceService
                 if ($invoice->status === 'draft') {
                     $this->confirm($invoice, $userId);
                 }
-                return $this->post($invoice->fresh(), $userId);
+                return $this->post($invoice->fresh(), $userId, null, $data);
             }
 
             $this->syncOpenTableConsumption($invoice, $userId);
@@ -619,6 +633,7 @@ class SalesInvoiceService
             }
 
             $this->kitchen->release($invoice, $invoice->updated_by);
+            $this->loyalty->release($invoice, $invoice->updated_by);
 
             $invoice->payments()->delete();
             $invoice->items()->delete();
@@ -647,9 +662,12 @@ class SalesInvoiceService
 
     /**
      * $originallyPostedAt يُمرَّر عند إعادة ترحيل فاتورة عُدّلت، فيبقى وقت ترحيلها وتاريخ تحصيلها،
-     * ويُنسب استهلاك المطبخ لطباخ وقت البيع لا وقت التعديل
+     * ويُنسب استهلاك المطبخ لطباخ وقت البيع لا وقت التعديل.
+     * $saleInput ما أرسله الكاشير ولا يُحفظ في الفاتورة: كود العرض وموافقة المشرف على الدفع بالنقاط
+     *
+     * @param array<string, mixed> $saleInput
      */
-    public function post(SalesInvoice $invoice, int $userId, ?Carbon $originallyPostedAt = null): SalesInvoice
+    public function post(SalesInvoice $invoice, int $userId, ?Carbon $originallyPostedAt = null, array $saleInput = []): SalesInvoice
     {
         if ($invoice->status !== 'confirmed') {
             throw new RuntimeException('يجب تأكيد الفاتورة أولاً قبل الترحيل.');
@@ -659,7 +677,7 @@ class SalesInvoiceService
             throw new RuntimeException('الفاتورة مرحلة بالفعل مسبقاً.');
         }
 
-        return DB::transaction(function () use ($invoice, $userId, $originallyPostedAt): SalesInvoice {
+        return DB::transaction(function () use ($invoice, $userId, $originallyPostedAt, $saleInput): SalesInvoice {
             // أصناف أقسام المطبخ تُخصم من عهدة القسم، وموادها صُرفت مصروفاً فلا حركة مخزون ولا تكلفة مبيعات لها هنا
             $this->kitchen->sync($invoice, $userId, $originallyPostedAt);
 
@@ -743,7 +761,10 @@ class SalesInvoiceService
                 }
             }
 
-            // 5. تحديث حالة الترحيل
+            // 5. أثر الفاتورة على عضو الولاء: العروض المستخدمة والنقاط
+            $this->loyalty->settle($invoice, $userId, $originallyPostedAt, $saleInput);
+
+            // 6. تحديث حالة الترحيل
             $invoice->update([
                 'posting_status' => 'posted',
                 'posted_at' => $originallyPostedAt ?? Carbon::now(),
@@ -771,6 +792,7 @@ class SalesInvoiceService
             }
 
             $this->kitchen->release($invoice, $userId);
+            $this->loyalty->release($invoice, $userId);
 
             $invoice->update([
                 'status' => 'cancelled',

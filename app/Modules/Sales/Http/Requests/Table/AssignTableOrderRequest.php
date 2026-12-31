@@ -39,6 +39,7 @@ class AssignTableOrderRequest extends FormRequest
             'items.*.tax_rate' => ['nullable', 'numeric', 'min:0'],
             'items.*.options' => ['nullable', 'array'],
             'items.*.notes' => ['nullable', 'string', 'max:500'],
+            'items.*.loyalty_offer_id' => ['nullable', 'integer'],
         ];
     }
 

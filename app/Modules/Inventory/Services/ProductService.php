@@ -711,6 +711,42 @@ class ProductService
     }
 
     /**
+     * صنف واحد برقمه بنفس شكل نتيجة البحث السريع، أو قائمة فارغة إن لم يكن مسموحاً ببيعه من هذا النطاق
+     *
+     * @param  array<int, int|string>|null  $categoryIds
+     */
+    public function findForSale(
+        int $productId,
+        ?int $warehouseId = null,
+        ?int $priceListId = null,
+        ?array $categoryIds = null,
+        ?int $bomWarehouseId = null
+    ): Collection {
+        $product = Product::query()
+            ->with(['category', 'image', 'units.unit', 'units.barcodes'])
+            ->find($productId);
+        $allowedCategoryIds = $categoryIds !== null && $categoryIds !== [] ? Category::getDescendantIds($categoryIds) : null;
+
+        if ($product === null || ! $this->matchesFastSearchFilters($product, $allowedCategoryIds, true, null)) {
+            return new Collection();
+        }
+
+        $product->matched_unit = $product->units->firstWhere('is_sale_unit', true)
+            ?? $product->units->firstWhere('is_base_unit', true)
+            ?? $product->units->first();
+        $product->matched_barcode = null;
+        $product->matched_serial = null;
+        $product->is_serial_barcode = false;
+        $product->is_weight_barcode = false;
+        $product->scanned_quantity = 1.0000;
+
+        $products = new Collection([$product]);
+        $this->enrichProductsWithStockAndPrice($products, $warehouseId, $priceListId, $bomWarehouseId);
+
+        return $products;
+    }
+
+    /**
      * التحقق من مطابقة الصنف لشروط التفعيل وصلاحيات البيع/الشراء ونطاق التصنيفات المسموحة
      *
      * @param  array<int, int>|null  $allowedCategoryIds

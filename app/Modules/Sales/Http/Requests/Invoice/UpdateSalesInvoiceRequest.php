@@ -106,11 +106,14 @@ class UpdateSalesInvoiceRequest extends FormRequest
             'items.*.tax_rate' => ['nullable', 'numeric', 'min:0'],
             'items.*.options' => ['nullable', 'array'],
             'items.*.notes' => ['nullable', 'string', 'max:500'],
+            'items.*.loyalty_offer_id' => ['nullable', 'integer'],
+            'offer_code' => ['nullable', 'string', 'max:50'],
 
             // تحديث الدفعات عند تعديل الفاتورة
             'payments' => ['sometimes', 'nullable', 'array'],
             'payments.*.id' => ['nullable', 'integer', 'exists:sales_invoice_payments,id'],
-            'payments.*.payment_method' => ['required_with:payments', 'string', 'in:cash,card,bank_transfer,on_account'],
+            'payments.*.payment_method' => ['required_with:payments', 'string', 'in:cash,card,bank_transfer,on_account,points'],
+            'payments.*.approval_token' => ['nullable', 'string', 'max:36'],
             'payments.*.amount' => ['required_with:payments', 'numeric', 'gt:0'],
             'payments.*.box_id' => ['nullable', 'integer', 'exists:boxes,id'],
             'payments.*.bank_account_id' => ['nullable', 'integer', 'exists:bank_accounts,id'],

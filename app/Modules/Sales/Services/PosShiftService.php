@@ -264,6 +264,12 @@ class PosShiftService
             ->where('payment_method', 'bank_transfer')
             ->sum('amount');
 
+        // المدفوع بنقاط الولاء: يفسّر الفرق بين المبيعات والمقبوضات، ولا يدخل النقد ولا البنك
+        $pointsSalesPayments = (float) SalesInvoicePayment::query()
+            ->tap($validInvoicePaymentScope)
+            ->where('payment_method', 'points')
+            ->sum('amount');
+
         $cardSalesPayments = round($cardOnlySalesPayments + $bankTransferSalesPayments, 2);
 
         // 4. مدفوعات استرداد المرتجعات النقدية والبنكية (شبكة/بطاقة + تحويل بنكي) للمرتجعات المؤكدة فقط
@@ -304,6 +310,7 @@ class PosShiftService
             'card_sales' => $cardSalesPayments,
             'card_only_sales' => round($cardOnlySalesPayments, 2),
             'bank_transfer_sales' => round($bankTransferSalesPayments, 2),
+            'points_sales' => round($pointsSalesPayments, 2),
             'cash_refunds' => round($cashReturnRefunds, 2),
             'card_refunds' => $cardReturnRefunds,
             'card_only_refunds' => round($cardOnlyReturnRefunds, 2),

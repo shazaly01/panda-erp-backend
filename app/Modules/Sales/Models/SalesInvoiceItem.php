@@ -6,6 +6,7 @@ namespace App\Modules\Sales\Models;
 
 use App\Modules\Inventory\Models\Product;
 use App\Modules\Inventory\Models\Unit;
+use App\Modules\Loyalty\Models\Offer;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -35,10 +36,12 @@ class SalesInvoiceItem extends Model
         'options',
         'notes',
         'kitchen_section_id',
+        'loyalty_offer_id',
     ];
 
     protected $casts = [
         'kitchen_section_id' => 'integer',
+        'loyalty_offer_id' => 'integer',
         'quantity' => 'decimal:4',
         'unit_price' => 'decimal:2',
         'cost_price' => 'decimal:2',
@@ -64,6 +67,14 @@ class SalesInvoiceItem extends Model
     public function unit(): BelongsTo
     {
         return $this->belongsTo(Unit::class, 'unit_id');
+    }
+
+    /**
+     * العرض الذي جاء منه خصم السطر، وفارغ إن كان الخصم يدوياً
+     */
+    public function loyaltyOffer(): BelongsTo
+    {
+        return $this->belongsTo(Offer::class, 'loyalty_offer_id')->withTrashed();
     }
 
     public function returnItems(): HasMany

@@ -231,14 +231,16 @@ class PosTerminalController extends Controller
     }
 
     /**
-     * بحث فوري ومعزول بالباركود أو السيريال أو الاسم وفق إعدادات نقطة البيع المقفولة من السيرفر
+     * بحث فوري ومعزول بالباركود أو السيريال أو الاسم وفق إعدادات نقطة البيع المقفولة من السيرفر،
+     * أو صنف واحد برقمه (product_id)
      */
     public function search(Request $request, PosTerminal $posTerminal): JsonResponse
     {
         $this->authorize('viewCatalog', $posTerminal);
 
+        $productId = $request->integer('product_id');
         $queryText = trim((string) $request->input('q', $request->input('search', '')));
-        if ($queryText === '') {
+        if ($queryText === '' && $productId <= 0) {
             return response()->json([
                 'data' => [],
             ], Response::HTTP_OK);
@@ -246,16 +248,24 @@ class PosTerminalController extends Controller
 
         $limit = max(1, min((int) $request->input('limit', 15), 50));
 
-        $products = $this->productService->fastSearch(
-            search: $queryText,
-            warehouseId: (int) $posTerminal->warehouse_id,
-            priceListId: $posTerminal->price_list_id ? (int) $posTerminal->price_list_id : null,
-            limit: $limit,
-            categoryIds: $posTerminal->getNormalizedAllowedCategoryIds(),
-            canBeSold: true,
-            canBePurchased: null,
-            bomWarehouseId: $posTerminal->getEffectiveBomWarehouseId()
-        );
+        $products = $productId > 0
+            ? $this->productService->findForSale(
+                productId: $productId,
+                warehouseId: (int) $posTerminal->warehouse_id,
+                priceListId: $posTerminal->price_list_id ? (int) $posTerminal->price_list_id : null,
+                categoryIds: $posTerminal->getNormalizedAllowedCategoryIds(),
+                bomWarehouseId: $posTerminal->getEffectiveBomWarehouseId()
+            )
+            : $this->productService->fastSearch(
+                search: $queryText,
+                warehouseId: (int) $posTerminal->warehouse_id,
+                priceListId: $posTerminal->price_list_id ? (int) $posTerminal->price_list_id : null,
+                limit: $limit,
+                categoryIds: $posTerminal->getNormalizedAllowedCategoryIds(),
+                canBeSold: true,
+                canBePurchased: null,
+                bomWarehouseId: $posTerminal->getEffectiveBomWarehouseId()
+            );
 
         $prepared = $this->kitchen->preparedProducts($products, $posTerminal->cost_center_id ? (int) $posTerminal->cost_center_id : null);
 

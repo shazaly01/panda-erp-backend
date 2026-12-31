@@ -9,6 +9,8 @@ use App\Modules\Clinic\Console\Commands\SendPatientNotificationsCommand;
 use App\Modules\HR\Console\Commands\ExecuteEmployeeActionsCommand;
 use App\Modules\HR\Console\Commands\RecordAutoAttendanceCommand;
 use App\Modules\Kitchen\Console\Commands\InstallKitchenCommand;
+use App\Modules\Loyalty\Console\Commands\DailyLoyaltyCommand;
+use App\Modules\Loyalty\Console\Commands\InstallLoyaltyCommand;
 use App\Modules\Projects\Console\Commands\InstallProjectsCommand;
 use App\Modules\Shareholding\Console\Commands\InstallShareholdingCommand;
 use Illuminate\Support\Facades\File;
@@ -56,6 +58,9 @@ class ModuleServiceProvider extends ServiceProvider
         // 7.3 الإنتاج: أقسام المطبخ والطباخون (Kitchen)
         $this->registerKitchen();
 
+        // 7.4 ولاء العملاء (Loyalty)
+        $this->registerLoyalty();
+
         // 8. تسجيل أوامر الكونسول (Console Commands)
         if ($this->app->runningInConsole()) {
             $this->commands([
@@ -65,6 +70,8 @@ class ModuleServiceProvider extends ServiceProvider
                 InstallShareholdingCommand::class,
                 InstallProjectsCommand::class,
                 InstallKitchenCommand::class,
+                InstallLoyaltyCommand::class,
+                DailyLoyaltyCommand::class,
             ]);
         }
 
@@ -250,6 +257,19 @@ class ModuleServiceProvider extends ServiceProvider
         Gate::policy(\App\Modules\Kitchen\Models\Cook::class, \App\Modules\Kitchen\Policies\CookPolicy::class);
         Gate::policy(\App\Modules\Kitchen\Models\KitchenShift::class, \App\Modules\Kitchen\Policies\KitchenShiftPolicy::class);
         Gate::policy(\App\Modules\Kitchen\Models\KitchenMovement::class, \App\Modules\Kitchen\Policies\KitchenMovementPolicy::class);
+    }
+
+    /**
+     * تسجيل سياسات موديول ولاء العملاء، ومتابعة هاتف العميل العضو
+     */
+    protected function registerLoyalty(): void
+    {
+        Gate::policy(\App\Modules\Loyalty\Models\Member::class, \App\Modules\Loyalty\Policies\MemberPolicy::class);
+        Gate::policy(\App\Modules\Loyalty\Models\Segment::class, \App\Modules\Loyalty\Policies\SegmentPolicy::class);
+        Gate::policy(\App\Modules\Loyalty\Models\Offer::class, \App\Modules\Loyalty\Policies\OfferPolicy::class);
+        Gate::policy(\App\Modules\Loyalty\Models\LoyaltySettings::class, \App\Modules\Loyalty\Policies\LoyaltySettingsPolicy::class);
+
+        \App\Modules\Core\Models\Partner::observe(\App\Modules\Loyalty\Observers\MemberPartnerObserver::class);
     }
 
     /**

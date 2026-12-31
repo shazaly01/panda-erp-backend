@@ -14,6 +14,8 @@ use App\Modules\Accounting\Services\AccountMappingService;
 use App\Modules\Accounting\Services\JournalEntryService;
 use App\Modules\Accounting\Services\Subledger\PartnerAccountResolver;
 use App\Modules\Core\Models\Partner;
+use App\Modules\Loyalty\Services\LoyaltyInstaller;
+use App\Modules\Loyalty\Services\SaleLoyaltyService;
 use App\Modules\Sales\Models\SalesInvoice;
 use App\Modules\Sales\Models\SalesInvoicePayment;
 use App\Modules\Sales\Models\SalesReturn;
@@ -170,10 +172,15 @@ class SalesAccountingService
     }
 
     /**
-     * حساب الأستاذ المرتبط بصندوق الدفعة أو بنكها، أو null إذا لم يُحدَّد لها صندوق ولا بنك
+     * حساب الأستاذ المرتبط بصندوق الدفعة أو بنكها، أو null إذا لم يُحدَّد لها صندوق ولا بنك.
+     * الدفع بالنقاط يسدّد من التزام المنشأة بنقاط الأعضاء
      */
     public function paymentAccountId(SalesInvoicePayment|SalesReturnPayment $payment): ?int
     {
+        if ($payment instanceof SalesInvoicePayment && $payment->payment_method === SaleLoyaltyService::POINTS_METHOD) {
+            return $this->accountMappingService->getAccountId(LoyaltyInstaller::LIABILITY_KEY);
+        }
+
         if ($payment->box_id) {
             return $payment->box?->account_id
                 ? (int) $payment->box->account_id

@@ -297,9 +297,10 @@ class SalesDashboardController extends Controller
             'COALESCE(SUM(sales_return_items.quantity * sales_return_items.cost_price * COALESCE(NULLIF(sales_returns.exchange_rate, 0), 1)), 0) as cogs'
         )->value('cogs') ?? 0.0);
 
-        // 4. التحصيلات الفعلية (مقبوضات الفواتير مطروحاً منها مستردات المرتجعات)
+        // 4. التحصيلات الفعلية (مقبوضات الفواتير مطروحاً منها مستردات المرتجعات). المدفوع بالنقاط ليس نقداً داخلاً
         $paymentsQuery = SalesInvoicePayment::query()
             ->join('sales_invoices', 'sales_invoice_payments.sales_invoice_id', '=', 'sales_invoices.id')
+            ->where('sales_invoice_payments.payment_method', '!=', 'points')
             ->whereNull('sales_invoices.deleted_at')
             ->whereNull('sales_invoice_payments.deleted_at')
             ->whereNotIn('sales_invoices.status', ['draft', 'cancelled'])
@@ -550,6 +551,7 @@ class SalesDashboardController extends Controller
             'bank_transfer' => 'تحويل بنكي',
             'cheque'        => 'شيك',
             'wallet'        => 'محفظة إلكترونية',
+            'points'        => 'نقاط الولاء',
         ];
 
         $query = SalesInvoicePayment::query()

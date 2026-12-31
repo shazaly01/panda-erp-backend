@@ -13,6 +13,7 @@ class SalesInvoiceResource extends JsonResource
     {
         $cashAmount = 0.0;
         $bankAmount = 0.0;
+        $pointsAmount = 0.0;
 
         if ($this->relationLoaded('payments')) {
             foreach ($this->payments as $payment) {
@@ -20,6 +21,8 @@ class SalesInvoiceResource extends JsonResource
                     $cashAmount += (float) $payment->amount;
                 } elseif (in_array($payment->payment_method, ['card', 'bank_transfer'], true)) {
                     $bankAmount += (float) $payment->amount;
+                } elseif ($payment->payment_method === 'points') {
+                    $pointsAmount += (float) $payment->amount;
                 }
             }
         }
@@ -34,6 +37,9 @@ class SalesInvoiceResource extends JsonResource
         }
         if ($bankAmount > 0) {
             $paymentParts[] = 'بنكي';
+        }
+        if ($pointsAmount > 0) {
+            $paymentParts[] = 'نقاط';
         }
         if ($remainingAmount > 0) {
             $paymentParts[] = 'آجل';
@@ -108,6 +114,10 @@ class SalesInvoiceResource extends JsonResource
             'total_amount' => (float) $this->total_amount,
             'cash_amount' => $cashAmount,
             'bank_amount' => $bankAmount,
+            'points_amount' => round($pointsAmount, 2),
+            'loyalty' => $this->whenLoaded('loyalty', fn (): ?array => $this->loyaltySummary()),
+            // بيعت بالولاء ولو لعميل غير عضو، فتعديلها يحتاج إعادة حساب عروضها
+            'has_loyalty' => $this->when($this->relationLoaded('loyalty'), fn (): bool => $this->loyalty !== null),
             'paid_amount' => (float) $this->paid_amount,
             'remaining_amount' => $remainingAmount,
             'notes' => $this->notes,
@@ -124,6 +134,35 @@ class SalesInvoiceResource extends JsonResource
             'payments' => SalesInvoicePaymentResource::collection($this->whenLoaded('payments')),
             'created_at' => $this->created_at?->toIso8601String(),
             'updated_at' => $this->updated_at?->toIso8601String(),
+        ];
+    }
+
+    /**
+     * ما يُطبع على الفاتورة للعضو. الرصيد ورقم العضوية لا يظهران في رابط الفاتورة العام
+     *
+     * @return array<string, mixed>|null
+     */
+    protected function loyaltySummary(): ?array
+    {
+        $loyalty = $this->loyalty;
+
+        if ($loyalty?->member_id === null) {
+            return null;
+        }
+
+        $summary = [
+            'points_earned' => (float) $loyalty->points_earned,
+            'points_redeemed' => (float) $loyalty->points_redeemed,
+            'redeemed_amount' => (float) $loyalty->redeemed_amount,
+            'offer_code' => $loyalty->offer_code,
+            'earn_blocked' => $loyalty->earn_blocked?->label(),
+        ];
+
+        return ! $loyalty->relationLoaded('member') ? $summary : $summary + [
+            'member_id' => $loyalty->member_id,
+            'member_number' => $loyalty->member?->member_number,
+            'level' => $loyalty->level?->name,
+            'points_balance' => round((float) $loyalty->member?->movements_sum_points, 4),
         ];
     }
 }

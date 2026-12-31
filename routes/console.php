@@ -41,6 +41,14 @@ if (config('erp_backup.schedule.enabled', true)) {
         ->onOneServer();
 }
 
+// ولاء العملاء: إنهاء النقاط المنتهية ومراجعة المستويات وقيد التزام أمس
+if (config('loyalty.enabled')) {
+    Schedule::command('loyalty:daily')
+        ->dailyAt('02:30')
+        ->withoutOverlapping(60)
+        ->runInBackground();
+}
+
 // إشعارات تطبيق مرضى العيادات: لا تُجدول إلا عند تفعيل التطبيق، وتعمل في الخلفية حتى لا تؤخر بقية المهام
 if (config('clinic.patient_app.enabled')) {
     Schedule::command('clinic:send-patient-notifications')

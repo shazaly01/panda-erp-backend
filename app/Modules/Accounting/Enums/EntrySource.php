@@ -16,6 +16,7 @@ enum EntrySource: string
     case Receipt = 'receipt';               // قيد آلي من سند قبض
     case Shareholding = 'shareholding';     // قيد آلي من المساهمين وتوزيع الأرباح
     case Projects = 'projects';             // قيد آلي من تصفية المشاريع
+    case Loyalty = 'loyalty';               // قيد آلي من نقاط ولاء العملاء
 
     public function label(): string
     {
@@ -30,6 +31,7 @@ enum EntrySource: string
             self::Receipt => 'سند قبض',
             self::Shareholding => 'المساهمون والأرباح',
             self::Projects => 'المشاريع',
+            self::Loyalty => 'ولاء العملاء',
         };
     }
 }

@@ -84,6 +84,8 @@ class SalesInvoiceItemResource extends JsonResource
             'tax_rate' => (float) $this->tax_rate,
             'tax_amount' => (float) $this->tax_amount,
             'total_amount' => (float) $this->total_amount,
+            'loyalty_offer_id' => $this->loyalty_offer_id,
+            'loyalty_offer_name' => $this->whenLoaded('loyaltyOffer', fn () => $this->loyaltyOffer?->name),
             'options' => $this->options,
             'notes' => $this->notes,
             'current_stock' => $currentStock,

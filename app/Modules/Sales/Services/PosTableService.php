@@ -124,6 +124,12 @@ class PosTableService
             }
 
             $incomingItems = array_values(array_map(static function (array $item): array {
+                // خصم العروض يُحسب عند التحصيل، فتُحفظ الطاولة بالسعر الأصلي ويندمج الصنف مع مثله
+                if (! empty($item['loyalty_offer_id'])) {
+                    $item['discount_type'] = 'fixed';
+                    $item['discount_value'] = 0;
+                }
+
                 return [
                     'product_id' => (int) $item['product_id'],
                     'unit_id' => isset($item['unit_id']) && $item['unit_id'] !== null ? (int) $item['unit_id'] : null,

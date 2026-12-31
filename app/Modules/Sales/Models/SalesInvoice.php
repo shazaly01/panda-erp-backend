@@ -11,10 +11,12 @@ use App\Modules\Accounting\Enums\VoucherStatus;
 use App\Modules\Accounting\Models\VoucherDetail;
 use App\Modules\Core\Models\Partner;
 use App\Modules\Inventory\Models\Warehouse;
+use App\Modules\Loyalty\Models\LoyaltyInvoice;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Facades\Route;
@@ -163,6 +165,14 @@ class SalesInvoice extends Model
     public function returns(): HasMany
     {
         return $this->hasMany(SalesReturn::class, 'sales_invoice_id');
+    }
+
+    /**
+     * أثر الفاتورة على عضو الولاء: نقاطها ومستواه وقتها
+     */
+    public function loyalty(): HasOne
+    {
+        return $this->hasOne(LoyaltyInvoice::class, 'sales_invoice_id')->whereNull('voided_at');
     }
 
     /**
