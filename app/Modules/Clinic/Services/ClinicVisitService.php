@@ -17,13 +17,16 @@ use App\Modules\Clinic\Models\PatientAccount;
 use App\Modules\Clinic\Models\Visit;
 use App\Modules\Core\Services\SequenceService;
 use Carbon\Carbon;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class ClinicVisitService
 {
     public function __construct(
-        private readonly SequenceService $sequenceService
+        private readonly SequenceService $sequenceService,
+        private readonly VisitAnswerService $answerService,
+        private readonly SpecialtyCardService $cardService
     ) {}
 
     public function bookVisit(array $data, User|PatientAccount $actor): Visit
@@ -96,7 +99,24 @@ class ClinicVisitService
                 'chief_complaint'         => $data['chief_complaint'] ?? null,
             ]);
 
+            if ($actor instanceof User) {
+                $this->answerService->save($visit, $data['answers'] ?? [], $actor);
+                $visit->load('answers.field');
+            }
+
             return $visit->load(['medicalCenter', 'shift', 'doctor.user', 'doctor.specialty', 'patient']);
+        });
+    }
+
+    /** يحفظ ما أُرسل فقط، فلا يمسح من يعمل على حقل ما كتبه غيره في حقل آخر. */
+    public function updateDetails(Visit $visit, array $data, User $actor): Visit
+    {
+        return DB::transaction(function () use ($visit, $data, $actor): Visit {
+            $locked = Visit::whereKey($visit->id)->lockForUpdate()->firstOrFail();
+            $locked->update(Arr::except($data, 'answers'));
+            $this->answerService->save($locked, $data['answers'] ?? [], $actor);
+
+            return $locked->fresh(['medicalCenter', 'shift', 'doctor.user', 'patient', 'answers.field']);
         });
     }
 
@@ -391,9 +411,9 @@ class ClinicVisitService
         });
     }
 
-    public function complete(Visit $visit, array $clinicalData = []): Visit
+    public function complete(Visit $visit, array $clinicalData = [], ?User $actor = null): Visit
     {
-        return DB::transaction(function () use ($visit, $clinicalData): Visit {
+        return DB::transaction(function () use ($visit, $clinicalData, $actor): Visit {
             $locked = Visit::whereKey($visit->id)->lockForUpdate()->firstOrFail();
 
             $completableStatuses = [
@@ -424,8 +444,10 @@ class ClinicVisitService
             }
 
             $locked->update($updates);
+            $this->answerService->save($locked, $clinicalData['answers'] ?? [], $actor);
+            $this->cardService->countUsage($locked);
 
-            return $locked->fresh(['medicalCenter', 'shift', 'doctor.user', 'patient', 'medicalRecords']);
+            return $locked->fresh(['medicalCenter', 'shift', 'doctor.user', 'patient', 'medicalRecords', 'answers.field']);
         });
     }
 

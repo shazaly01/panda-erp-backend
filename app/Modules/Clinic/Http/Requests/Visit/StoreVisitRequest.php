@@ -29,6 +29,9 @@ class StoreVisitRequest extends FormRequest
             'schedule_id'       => [Rule::requiredIf(fn (): bool => $this->isForLaterDay() && ! $this->filled('clinic_shift_id')), 'nullable', 'integer'],
             'booking_source'    => ['nullable', 'string', Rule::enum(BookingSource::class)],
             'chief_complaint'   => ['nullable', 'string'],
+            'answers'          => ['sometimes', 'array', 'max:50'],
+            'answers.*.field_id' => ['required', 'integer', 'distinct'],
+            'answers.*.value'  => ['nullable'],
         ];
     }
 

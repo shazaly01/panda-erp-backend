@@ -21,6 +21,9 @@ class UpdateVisitRequest extends FormRequest
             'doctor_notes'     => ['nullable', 'string'],
             'follow_up_date'   => ['nullable', 'date', 'after_or_equal:today'],
             'cancelled_reason' => ['nullable', 'string', 'max:255'],
+            'answers'          => ['sometimes', 'array', 'max:50'],
+            'answers.*.field_id' => ['required', 'integer', 'distinct'],
+            'answers.*.value'  => ['nullable'],
         ];
     }
 

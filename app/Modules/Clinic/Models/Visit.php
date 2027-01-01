@@ -139,4 +139,10 @@ class Visit extends Model
     {
         return $this->hasMany(MedicalRecord::class, 'visit_id');
     }
+
+    /** إجابات كرت التخصص */
+    public function answers(): HasMany
+    {
+        return $this->hasMany(VisitAnswer::class, 'visit_id');
+    }
 }

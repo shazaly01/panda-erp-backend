@@ -48,4 +48,10 @@ class Specialty extends Model
     {
         return $this->hasMany(Doctor::class, 'specialty_id');
     }
+
+    /** أسئلة كرت هذا التخصص */
+    public function fields(): HasMany
+    {
+        return $this->hasMany(SpecialtyField::class, 'specialty_id');
+    }
 }

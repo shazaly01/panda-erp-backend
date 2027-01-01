@@ -28,6 +28,12 @@ class SpecialtyPolicy
         return $user->hasPermissionTo('clinic.specialties.view');
     }
 
+    /** أسئلة الكرت وقوائمه يحتاجها كل من يعمل على الزيارات. */
+    public function viewCard(User $user, Specialty $specialty): bool
+    {
+        return $user->hasAnyPermission(['clinic.specialties.view', 'clinic.visits.view']);
+    }
+
     public function create(User $user): bool
     {
         return $user->hasPermissionTo('clinic.specialties.create');

@@ -14,6 +14,7 @@ class ClinicDatabaseSeeder extends Seeder
             ClinicPermissionsSeeder::class,
             ClinicRolesSeeder::class,
             ClinicSequenceSeeder::class,
+            ClinicMedicalTermsSeeder::class,
         ]);
     }
 }

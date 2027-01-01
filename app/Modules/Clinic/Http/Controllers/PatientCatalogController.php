@@ -12,6 +12,7 @@ use App\Modules\Clinic\Models\Doctor;
 use App\Modules\Clinic\Models\MedicalCenter;
 use App\Modules\Clinic\Models\Specialty;
 use App\Modules\Clinic\Services\DoctorAvailabilityService;
+use App\Modules\Clinic\Support\MedicalText;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -23,8 +24,7 @@ use Illuminate\Support\Collection;
  */
 class PatientCatalogController extends Controller
 {
-    /** حروف يكتبها الناس بأكثر من شكل: «فاطمه» و«فاطمة»، «اطفال» و«أطفال». */
-    private const LETTER_FORMS = ['أ' => 'ا', 'إ' => 'ا', 'آ' => 'ا', 'ؤ' => 'و', 'ئ' => 'ي', 'ى' => 'ي', 'ة' => 'ه'];
+    private const LETTER_FORMS = MedicalText::LETTER_FORMS;
 
     public function __construct(
         private readonly DoctorAvailabilityService $availability

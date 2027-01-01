@@ -204,6 +204,7 @@ class ModuleServiceProvider extends ServiceProvider
     {
         Gate::policy(\App\Modules\Clinic\Models\MedicalCenter::class, \App\Modules\Clinic\Policies\MedicalCenterPolicy::class);
         Gate::policy(\App\Modules\Clinic\Models\Specialty::class, \App\Modules\Clinic\Policies\SpecialtyPolicy::class);
+        Gate::policy(\App\Modules\Clinic\Models\MedicalTerm::class, \App\Modules\Clinic\Policies\MedicalTermPolicy::class);
         Gate::policy(\App\Modules\Clinic\Models\Doctor::class, \App\Modules\Clinic\Policies\DoctorPolicy::class);
         Gate::policy(\App\Modules\Clinic\Models\DoctorSchedule::class, \App\Modules\Clinic\Policies\DoctorSchedulePolicy::class);
         Gate::policy(\App\Modules\Clinic\Models\Patient::class, \App\Modules\Clinic\Policies\PatientPolicy::class);

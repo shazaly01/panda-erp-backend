@@ -24,6 +24,7 @@ class StorePatientRequest extends FormRequest
             'phone'              => ['nullable', 'string', 'max:25'],
             'gender'             => ['required', 'string', Rule::enum(Gender::class)],
             'birth_date'         => ['nullable', 'date', 'before_or_equal:today'],
+            'birth_date_is_approximate' => ['sometimes', 'boolean'],
             'blood_type'         => ['nullable', 'string', Rule::in(['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'])],
             'relation_type'      => ['nullable', 'string', Rule::enum(PatientRelationType::class)],
             'medical_alerts'     => ['nullable', 'string'],

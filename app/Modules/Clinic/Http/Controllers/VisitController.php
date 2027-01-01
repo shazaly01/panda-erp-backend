@@ -43,7 +43,7 @@ class VisitController extends Controller
             });
         } elseif ($actor instanceof User) {
             ClinicCenterScope::applyCenterFilter($query, $actor);
-            $query->withPendingLink();
+            $query->withPendingLink()->with('answers.field');
         }
 
         if ($request->filled('medical_center_id')) {
@@ -133,6 +133,10 @@ class VisitController extends Controller
     {
         $this->authorize('view', $visit);
 
+        if ($request->user() instanceof User) {
+            $visit->load('answers.field');
+        }
+
         $visit->load([
             'medicalCenter',
             'shift',
@@ -149,9 +153,9 @@ class VisitController extends Controller
     {
         $this->authorize('update', $visit);
 
-        $visit->update($request->validated());
+        $updated = $this->visitService->updateDetails($visit, $request->validated(), $request->user());
 
-        return (new VisitResource($visit->fresh(['medicalCenter', 'shift', 'doctor.user', 'patient'])))
+        return (new VisitResource($updated))
             ->additional(['message' => 'تم تحديث بيانات الزيارة بنجاح.']);
     }
 
@@ -239,7 +243,7 @@ class VisitController extends Controller
     {
         $this->authorize('complete', $visit);
 
-        $updated = $this->visitService->complete($visit, $request->validated());
+        $updated = $this->visitService->complete($visit, $request->validated(), $request->user());
 
         return (new VisitResource($updated))
             ->additional(['message' => 'تم إنهاء الكشف واعتماد الزيارة بنجاح.']);

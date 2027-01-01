@@ -9,12 +9,14 @@ use App\Modules\Clinic\Http\Controllers\DoctorController;
 use App\Modules\Clinic\Http\Controllers\DoctorScheduleController;
 use App\Modules\Clinic\Http\Controllers\MedicalCenterController;
 use App\Modules\Clinic\Http\Controllers\MedicalRecordController;
+use App\Modules\Clinic\Http\Controllers\MedicalTermController;
 use App\Modules\Clinic\Http\Controllers\PatientAuthController;
 use App\Modules\Clinic\Http\Controllers\PatientCatalogController;
 use App\Modules\Clinic\Http\Controllers\PatientController;
 use App\Modules\Clinic\Http\Controllers\PatientDeviceController;
 use App\Modules\Clinic\Http\Controllers\PatientLinkRequestController;
 use App\Modules\Clinic\Http\Controllers\PatientVisitController;
+use App\Modules\Clinic\Http\Controllers\SpecialtyCardController;
 use App\Modules\Clinic\Http\Controllers\SpecialtyController;
 use App\Modules\Clinic\Http\Controllers\VisitController;
 use App\Modules\Clinic\Http\Middleware\EnsurePatientAppEnabled;
@@ -114,6 +116,17 @@ Route::prefix('clinic')->group(function (): void {
         // التخصصات الطبية
         Route::apiResource('specialties', SpecialtyController::class)
             ->parameters(['specialties' => 'specialty']);
+
+        // كرت التخصص: أسئلته وقوائم خياراته
+        Route::get('specialty-card-templates', [SpecialtyCardController::class, 'templates']);
+        Route::get('specialties/{specialty}/card', [SpecialtyCardController::class, 'show']);
+        Route::post('specialties/{specialty}/card/template', [SpecialtyCardController::class, 'applyTemplate']);
+        Route::post('specialties/{specialty}/fields', [SpecialtyCardController::class, 'storeField']);
+        Route::put('specialty-fields/{field}', [SpecialtyCardController::class, 'updateField']);
+        Route::delete('specialty-fields/{field}', [SpecialtyCardController::class, 'destroyField']);
+        Route::apiResource('medical-terms', MedicalTermController::class)
+            ->only(['store', 'update', 'destroy'])
+            ->parameters(['medical-terms' => 'term']);
 
         // الأطباء
         Route::get('doctors/{doctor}/availability', [DoctorController::class, 'availability']);

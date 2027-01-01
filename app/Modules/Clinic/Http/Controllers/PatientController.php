@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Clinic\Http\Controllers;
 
 use App\Http\Controllers\Controller;
+use App\Models\User;
 use App\Modules\Clinic\Enums\PatientRelationType;
 use App\Modules\Clinic\Enums\VisitStatus;
 use App\Modules\Clinic\Http\Requests\Patient\StorePatientRequest;
@@ -130,6 +131,7 @@ class PatientController extends Controller
         $patient->load([
             'visits' => function ($query) use ($actor): void {
                 $query->with(['medicalCenter', 'doctor.user', 'doctor.specialty', 'medicalRecords' => fn ($records) => $records->visibleTo($actor)])
+                    ->when($actor instanceof User, fn ($visits) => $visits->with('answers.field'))
                     ->orderByDesc('visit_date')
                     ->orderByDesc('id');
             },
@@ -152,7 +154,7 @@ class PatientController extends Controller
         $data = $request->validated();
 
         if ($actor instanceof PatientAccount) {
-            unset($data['medical_alerts'], $data['chronic_diseases'], $data['notes']);
+            unset($data['medical_alerts'], $data['chronic_diseases'], $data['notes'], $data['birth_date_is_approximate']);
 
             if (array_key_exists('relation_type', $data)) {
                 $newRelation = (string) $data['relation_type'];
@@ -177,6 +179,12 @@ class PatientController extends Controller
                     }
                 }
             }
+        }
+
+        // تاريخ ميلاد جديد كُتب كما هو، لا محسوباً من العمر
+        if (array_key_exists('birth_date', $data) && ! array_key_exists('birth_date_is_approximate', $data)
+            && $data['birth_date'] !== $patient->birth_date?->toDateString()) {
+            $data['birth_date_is_approximate'] = false;
         }
 
         DB::transaction(function () use ($patient, $data): void {

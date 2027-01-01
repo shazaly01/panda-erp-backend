@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Modules\Clinic\Http\Resources;
 
+use App\Modules\Clinic\Enums\VisitStatus;
 use App\Modules\Clinic\Models\PatientAccount;
+use App\Modules\Clinic\Models\VisitAnswer;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -38,10 +40,19 @@ class VisitResource extends JsonResource
             'entered_at'              => $this->entered_at?->toDateTimeString(),
             'exited_at'               => $this->exited_at?->toDateTimeString(),
             'chief_complaint'         => $this->chief_complaint,
-            'diagnosis'               => $this->diagnosis,
+            // الطبيب يحفظ أثناء الكشف، ولا يصل المريض إلا ما انتهى إليه
+            'diagnosis'               => $isPatient && $this->status !== VisitStatus::COMPLETED ? null : $this->diagnosis,
             'doctor_notes'            => $this->when(! $isPatient, $this->doctor_notes),
             'follow_up_date'          => $this->follow_up_date?->toDateString(),
             'cancelled_reason'        => $this->cancelled_reason,
+            // الحساب قد يكون مشتركاً بين الأسرة، فلا يرى التطبيق إجابات الكرت
+            'answers'                 => $this->when(
+                ! $isPatient && $this->resource->relationLoaded('answers'),
+                fn () => VisitAnswerResource::collection(
+                    $this->answers->each(fn (VisitAnswer $answer) => $answer->setRelation('visit', $this->resource))
+                        ->sortBy([['field.sort_order', 'asc'], ['specialty_field_id', 'asc']])->values()
+                )
+            ),
             'medical_records_count'   => $this->whenCounted('medicalRecords'),
             'has_pending_link'        => $this->whenHas('has_pending_link', fn ($value): bool => (bool) $value),
             'medical_center'          => new MedicalCenterResource($this->whenLoaded('medicalCenter')),

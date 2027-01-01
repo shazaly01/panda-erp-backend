@@ -27,6 +27,7 @@ class Patient extends Model
         'phone',
         'gender',
         'birth_date',
+        'birth_date_is_approximate',
         'blood_type',
         'relation_type',
         'medical_alerts',
@@ -41,6 +42,7 @@ class Patient extends Model
             'patient_account_id' => 'integer',
             'gender'             => Gender::class,
             'birth_date'         => 'date',
+            'birth_date_is_approximate' => 'boolean',
             'relation_type'      => PatientRelationType::class,
             'created_by_user_id' => 'integer',
         ];
@@ -60,6 +62,12 @@ class Patient extends Model
     public function age(): ?int
     {
         return $this->birth_date?->age;
+    }
+
+    /** لمن هم دون السنتين: «0 سنة» لا تفيد الطبيب. */
+    public function ageInMonths(): ?int
+    {
+        return $this->birth_date ? (int) $this->birth_date->diffInMonths(now()) : null;
     }
 
     public function account(): BelongsTo
