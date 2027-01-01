@@ -17,6 +17,8 @@ class Doctor extends Model
 {
     use HasFactory, SoftDeletes;
 
+    public const PHOTO_DIRECTORY = 'clinic/doctor-photos';
+
     protected $table = 'clinic_doctors';
 
     protected $fillable = [
@@ -45,6 +47,12 @@ class Doctor extends Model
     public function scopeActive(Builder $query): Builder
     {
         return $query->where('is_active', true);
+    }
+
+    /** مسار الصورة بعد عنوان الـ API: كل تطبيق يعرف عنوان خادمه، فلا يعتمد على إعداد التخزين العام. */
+    public function photoPath(): ?string
+    {
+        return $this->avatar_path !== null ? 'clinic/doctor-photos/' . basename($this->avatar_path) : null;
     }
 
     public function user(): BelongsTo

@@ -6,6 +6,7 @@ use App\Modules\Clinic\Http\Controllers\ClinicDashboardController;
 use App\Modules\Clinic\Http\Controllers\ClinicShiftController;
 use App\Modules\Clinic\Http\Controllers\ClinicStaffAuthController;
 use App\Modules\Clinic\Http\Controllers\DoctorController;
+use App\Modules\Clinic\Http\Controllers\DoctorPhotoController;
 use App\Modules\Clinic\Http\Controllers\DoctorScheduleController;
 use App\Modules\Clinic\Http\Controllers\MedicalCenterController;
 use App\Modules\Clinic\Http\Controllers\MedicalRecordController;
@@ -95,6 +96,10 @@ Route::prefix('clinic')->group(function (): void {
     // 1. تسجيل دخول الطاقم (عام)
     Route::post('auth/login', [ClinicStaffAuthController::class, 'login']);
 
+    // صورة الطبيب: عامة للتطبيق ولوحة التحكم
+    Route::get('doctor-photos/{file}', [DoctorPhotoController::class, 'show'])
+        ->where('file', '[A-Za-z0-9-]+\.(png|webp)');
+
     // 2. مسارات الطاقم المحمية (مقصورة حصراً على توكنات User)
     Route::middleware('auth:sanctum')->group(function (): void {
 
@@ -130,6 +135,8 @@ Route::prefix('clinic')->group(function (): void {
 
         // الأطباء
         Route::get('doctors/{doctor}/availability', [DoctorController::class, 'availability']);
+        Route::post('doctors/{doctor}/photo', [DoctorPhotoController::class, 'store']);
+        Route::delete('doctors/{doctor}/photo', [DoctorPhotoController::class, 'destroy']);
         Route::apiResource('doctors', DoctorController::class)
             ->parameters(['doctors' => 'doctor']);
 

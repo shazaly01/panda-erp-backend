@@ -18,6 +18,7 @@ class CatalogDoctorResource extends JsonResource
             'title'           => $this->title,
             'bio'             => $this->bio,
             'avatar_path'     => $this->avatar_path,
+            'photo_path'      => $this->photoPath(),
             'specialty'       => new CatalogSpecialtyResource($this->whenLoaded('specialty')),
             'medical_centers' => CatalogCenterResource::collection($this->whenLoaded('medicalCenters')),
             'next_available'  => $this->resource->getAttribute('next_available'),

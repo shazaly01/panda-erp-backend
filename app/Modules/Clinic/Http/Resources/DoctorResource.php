@@ -26,6 +26,7 @@ class DoctorResource extends JsonResource
             'title'                        => $this->title,
             'bio'                          => $this->bio,
             'avatar_path'                  => $this->avatar_path,
+            'photo_path'                   => $this->photoPath(),
             'default_consultation_minutes' => (int) $this->default_consultation_minutes,
             'return_consultation_minutes'  => (int) $this->return_consultation_minutes,
             'is_active'                    => (bool) $this->is_active,
