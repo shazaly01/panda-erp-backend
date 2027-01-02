@@ -49,6 +49,14 @@ if (config('loyalty.enabled')) {
         ->runInBackground();
 }
 
+// إشعارات تطبيق الدراسات التي كتبها صاحب النظام
+if (config('studies.enabled')) {
+    Schedule::command('studies:send-notifications')
+        ->everyMinute()
+        ->withoutOverlapping(5)
+        ->runInBackground();
+}
+
 // إشعارات تطبيق مرضى العيادات: لا تُجدول إلا عند تفعيل التطبيق، وتعمل في الخلفية حتى لا تؤخر بقية المهام
 if (config('clinic.patient_app.enabled')) {
     Schedule::command('clinic:send-patient-notifications')

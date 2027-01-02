@@ -13,6 +13,8 @@ use App\Modules\Loyalty\Console\Commands\DailyLoyaltyCommand;
 use App\Modules\Loyalty\Console\Commands\InstallLoyaltyCommand;
 use App\Modules\Projects\Console\Commands\InstallProjectsCommand;
 use App\Modules\Shareholding\Console\Commands\InstallShareholdingCommand;
+use App\Modules\Studies\Console\Commands\InstallStudiesCommand;
+use App\Modules\Studies\Console\Commands\SendStudyNotificationsCommand;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Route;
@@ -61,6 +63,9 @@ class ModuleServiceProvider extends ServiceProvider
         // 7.4 ولاء العملاء (Loyalty)
         $this->registerLoyalty();
 
+        // 7.5 دراسات الجدوى وتطبيقها العام (Studies)
+        $this->registerStudies();
+
         // 8. تسجيل أوامر الكونسول (Console Commands)
         if ($this->app->runningInConsole()) {
             $this->commands([
@@ -72,6 +77,8 @@ class ModuleServiceProvider extends ServiceProvider
                 InstallKitchenCommand::class,
                 InstallLoyaltyCommand::class,
                 DailyLoyaltyCommand::class,
+                InstallStudiesCommand::class,
+                SendStudyNotificationsCommand::class,
             ]);
         }
 
@@ -271,6 +278,27 @@ class ModuleServiceProvider extends ServiceProvider
         Gate::policy(\App\Modules\Loyalty\Models\LoyaltySettings::class, \App\Modules\Loyalty\Policies\LoyaltySettingsPolicy::class);
 
         \App\Modules\Core\Models\Partner::observe(\App\Modules\Loyalty\Observers\MemberPartnerObserver::class);
+    }
+
+    /**
+     * تسجيل سياسات موديول دراسات الجدوى
+     */
+    protected function registerStudies(): void
+    {
+        foreach ([
+            \App\Modules\Studies\Models\Region::class,
+            \App\Modules\Studies\Models\Item::class,
+            \App\Modules\Studies\Models\DollarRate::class,
+            \App\Modules\Studies\Models\Price::class,
+        ] as $model) {
+            Gate::policy($model, \App\Modules\Studies\Policies\PricePolicy::class);
+        }
+
+        Gate::policy(\App\Modules\Studies\Models\Study::class, \App\Modules\Studies\Policies\StudyPolicy::class);
+        Gate::policy(\App\Modules\Studies\Models\Lead::class, \App\Modules\Studies\Policies\LeadPolicy::class);
+        Gate::policy(\App\Modules\Studies\Models\SupplierTerms::class, \App\Modules\Studies\Policies\LeadPolicy::class);
+        Gate::policy(\App\Modules\Studies\Models\Broadcast::class, \App\Modules\Studies\Policies\StudiesAppPolicy::class);
+        Gate::policy(\App\Modules\Studies\Models\StudySettings::class, \App\Modules\Studies\Policies\StudiesAppPolicy::class);
     }
 
     /**

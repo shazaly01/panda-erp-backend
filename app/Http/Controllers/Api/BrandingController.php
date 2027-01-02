@@ -22,7 +22,7 @@ class BrandingController extends Controller
             'hidden_modules' => array_values(array_unique([
                 ...config('branding.hidden_modules', []),
                 // الموديولات الاختيارية تختفي من الواجهة ما لم تُفعَّل عند العميل
-                ...array_filter(['shareholding', 'projects', 'kitchen', 'loyalty'], fn (string $module): bool => ! config("{$module}.enabled")),
+                ...array_filter(['shareholding', 'projects', 'kitchen', 'loyalty', 'studies'], fn (string $module): bool => ! config("{$module}.enabled")),
             ])),
         ];
 
