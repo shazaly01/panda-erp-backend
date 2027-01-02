@@ -45,7 +45,7 @@ class PurchaseRequisitionItemResource extends JsonResource
 
                 return [
                     'id' => $this->productUnit->id,
-                    'name' => $this->productUnit->name ?? null,
+                    'name' => $this->productUnit->unit?->name,
                 ];
             }),
             'quantity_requested' => $quantityRequested,

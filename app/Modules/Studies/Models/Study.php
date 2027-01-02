@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Modules\Studies\Models;
 
+use App\Modules\Studies\Enums\StudyCategory;
 use App\Modules\Studies\Enums\StudyStatus;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
@@ -26,6 +27,7 @@ class Study extends Model
 
     protected $fillable = [
         'name',
+        'category',
         'summary',
         'description',
         'image_path',
@@ -45,6 +47,7 @@ class Study extends Model
     protected function casts(): array
     {
         return [
+            'category'        => StudyCategory::class,
             'status'          => StudyStatus::class,
             'cycle_days'      => 'integer',
             'setup_days'      => 'integer',

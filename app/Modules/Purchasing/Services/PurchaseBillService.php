@@ -109,7 +109,7 @@ class PurchaseBillService
             'voucherDetails.voucher.bankAccount',
             'voucherDetails.voucher.currency',
             'items.product',
-            'items.productUnit',
+            'items.productUnit.unit',
             'items.account',
             'items.orderItem',
             'items.receiptItem',

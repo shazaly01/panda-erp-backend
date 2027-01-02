@@ -86,7 +86,7 @@ class PurchaseReturnService
             'stockMovements',
             'journalEntries.details.account',
             'items.product',
-            'items.productUnit',
+            'items.productUnit.unit',
             'items.location',
             'items.batch',
             'items.billItem',

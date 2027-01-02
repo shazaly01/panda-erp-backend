@@ -39,7 +39,7 @@ class PurchaseOrderItemResource extends JsonResource
             'product_unit' => $this->whenLoaded('productUnit', function () {
                 return [
                     'id' => $this->productUnit->id,
-                    'name' => $this->productUnit->name ?? null,
+                    'name' => $this->productUnit->unit?->name,
                 ];
             }),
             'quantity' => (float) $this->quantity,

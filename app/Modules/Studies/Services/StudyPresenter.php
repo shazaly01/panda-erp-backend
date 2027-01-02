@@ -153,6 +153,7 @@ class StudyPresenter
         return [
             'id'           => $study->id,
             'name'         => $study->name,
+            'category'     => $study->category?->value,
             'summary'      => $study->summary,
             'image_url'    => $study->imageUrl(),
             'status'       => $study->status->value,

@@ -16,7 +16,7 @@ use Illuminate\Validation\ValidationException;
 class StudyService
 {
     private const FIELDS = [
-        'name', 'summary', 'description', 'cycle_name', 'cycle_days', 'setup_days', 'reserve_percent', 'reviewed_by_name', 'reviewed_at', 'sort_order',
+        'name', 'category', 'summary', 'description', 'cycle_name', 'cycle_days', 'setup_days', 'reserve_percent', 'reviewed_by_name', 'reviewed_at', 'sort_order',
     ];
 
     public function __construct(
@@ -90,6 +90,7 @@ class StudyService
         $blockers = match ($status) {
             StudyStatus::Draft      => [],
             StudyStatus::ComingSoon => array_keys(array_filter([
+                'اختر تصنيف الدراسة.' => $study->category === null,
                 'اكتب ملخص الدراسة.' => blank($study->summary),
                 'أضف صورة الدراسة.'  => blank($study->image_path),
             ])),

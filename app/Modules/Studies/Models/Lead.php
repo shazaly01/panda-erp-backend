@@ -12,7 +12,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 /**
- * طلب «عايز أبدأ» من التطبيق. رقم الطلب هو id
+ * طلب «سودنها» من التطبيق. رقم الطلب هو id
  */
 class Lead extends Model
 {

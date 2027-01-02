@@ -87,7 +87,7 @@ class PurchaseOrderService
             'receipts',
             'bills',
             'items.product',
-            'items.productUnit',
+            'items.productUnit.unit',
             'items.requisitionItem',
             'items.creator',
             'items.updater',

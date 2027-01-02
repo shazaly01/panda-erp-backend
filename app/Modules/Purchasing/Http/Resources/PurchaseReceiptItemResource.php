@@ -41,7 +41,7 @@ class PurchaseReceiptItemResource extends JsonResource
             'product_unit' => $this->whenLoaded('productUnit', function () {
                 return [
                     'id' => $this->productUnit->id,
-                    'name' => $this->productUnit->name ?? null,
+                    'name' => $this->productUnit->unit?->name,
                 ];
             }),
             'location_id' => $this->location_id,

@@ -7,6 +7,7 @@ namespace App\Modules\Studies\Http\Requests;
 use App\Modules\Studies\Enums\ItemSection;
 use App\Modules\Studies\Enums\ScenarioType;
 use App\Modules\Studies\Enums\StepPhase;
+use App\Modules\Studies\Enums\StudyCategory;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Validator;
@@ -27,6 +28,7 @@ class SaveStudyRequest extends FormRequest
 
         return [
             'name'             => [$required, 'string', 'max:120'],
+            'category'         => ['nullable', Rule::enum(StudyCategory::class)],
             'summary'          => ['nullable', 'string', 'max:300'],
             'description'      => ['nullable', 'string', 'max:5000'],
             'cycle_name'       => ['sometimes', 'required', 'string', 'max:30'],

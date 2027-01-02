@@ -35,7 +35,8 @@ class StudyShareText
                 array_keys($study['steps'])
             )),
             $study['disclaimer'],
-            $appUrl ? "الأسعار المحدثة والخطة ومشاريع أكثر في التطبيق:\n{$appUrl}" : null,
+            'فكرتك؟ سودنها.',
+            $appUrl ? "الأسعار المحدثة والخطة ومشاريع أكثر في تطبيق سودنة:\n{$appUrl}" : null,
         ];
 
         return implode("\n\n", array_filter($parts));

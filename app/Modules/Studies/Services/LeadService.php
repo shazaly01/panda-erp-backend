@@ -45,7 +45,7 @@ class LeadService
         $phone = StudySettings::current()->whatsapp_phone;
 
         return $phone
-            ? "https://wa.me/{$phone}?text=" . rawurlencode("السلام عليكم، عايز أبدأ مشروع {$lead->study->name}. رقم طلبي {$lead->id}")
+            ? "https://wa.me/{$phone}?text=" . rawurlencode("السلام عليكم، عايز أسودن مشروع {$lead->study->name}. رقم طلبي {$lead->id}")
             : null;
     }
 

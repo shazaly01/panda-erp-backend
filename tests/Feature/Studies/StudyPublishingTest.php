@@ -49,6 +49,18 @@ class StudyPublishingTest extends StudiesTestCase
         $this->assertSame([$this->meat->id, 'sale'], [$missing['prices'][3]['item_id'], $missing['prices'][3]['type']]);
     }
 
+    public function test_category_is_required_to_publish_and_reaches_the_app(): void
+    {
+        $study = $this->published();
+        $this->getJson("/api/studies/{$study->id}")->assertJsonPath('data.category_label', 'زراعة وإنتاج حيواني');
+        $this->getJson("/api/studies-app/studies?region_id={$this->khartoum->id}")->assertJsonPath('data.0.category', 'agriculture');
+        $this->assertStringContainsString('فكرتك؟ سودنها.', $this->appDetail($study)['sizes'][0]['share_text']);
+
+        $this->putJson("/api/studies/{$study->id}", ['category' => null])->assertUnprocessable()->assertJsonPath('errors.study.0', 'اختر تصنيف الدراسة.');
+        $this->putJson("/api/studies/{$study->id}", ['category' => 'mining'])->assertJsonValidationErrors('category');
+        $this->assertSame('agriculture', $study->refresh()->category->value);
+    }
+
     public function test_study_whose_worst_case_is_still_profitable_is_refused(): void
     {
         $this->allPrices();

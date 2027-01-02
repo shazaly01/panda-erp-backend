@@ -72,6 +72,7 @@ class StudyReadiness
         $costs = $study->items->where('section', '!==', ItemSection::Output);
 
         $checks = [
+            'اختر تصنيف الدراسة.'                                  => $study->category === null,
             'اكتب ملخص الدراسة.'                                   => blank($study->summary),
             'أضف صورة الدراسة.'                                    => blank($study->image_path),
             'حدد مدة الدورة بالأيام.'                              => (int) $study->cycle_days <= 0,

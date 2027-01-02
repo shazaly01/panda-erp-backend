@@ -81,7 +81,7 @@ abstract class StudiesTestCase extends ApiTestCase
         ];
 
         return $extra + [
-            'name' => 'تربية دجاج لاحم', 'summary' => 'دورة قصيرة', 'cycle_days' => 45, 'setup_days' => 14, 'reserve_percent' => 10,
+            'name' => 'تربية دجاج لاحم', 'category' => 'agriculture', 'summary' => 'دورة قصيرة', 'cycle_days' => 45, 'setup_days' => 14, 'reserve_percent' => 10,
             'reviewed_by_name' => 'د. بيطري', 'region_ids' => [$this->khartoum->id, $this->gezira->id],
             'sizes' => [['name' => '100 كتكوت'], ['name' => '500 كتكوت']],
             'steps' => [

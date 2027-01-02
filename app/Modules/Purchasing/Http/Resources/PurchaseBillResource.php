@@ -158,7 +158,7 @@ class PurchaseBillResource extends JsonResource
                         ] : null,
                         'product_unit' => $item->relationLoaded('productUnit') && $item->productUnit ? [
                             'id' => $item->productUnit->id,
-                            'name' => $item->productUnit->name,
+                            'name' => $item->productUnit->unit?->name,
                             'conversion_factor' => (float) $item->productUnit->conversion_factor,
                         ] : null,
                         'account' => $item->relationLoaded('account') && $item->account ? [

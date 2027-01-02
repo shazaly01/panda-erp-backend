@@ -18,6 +18,8 @@ class StudyResource extends JsonResource
         return [
             'id'               => $this->id,
             'name'             => $this->name,
+            'category'         => $this->category?->value,
+            'category_label'   => $this->category?->label(),
             'summary'          => $this->summary,
             'description'      => $this->description,
             'image_url'        => $this->resource->imageUrl(),

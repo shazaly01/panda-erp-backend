@@ -72,7 +72,7 @@ class PurchaseReceiptService
             'updater',
             'stockMovements',
             'items.product',
-            'items.productUnit',
+            'items.productUnit.unit',
             'items.location',
             'items.batch',
             'items.orderItem',
